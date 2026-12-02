@@ -63,7 +63,7 @@ async def run_inspector_task(task_id: str, prompt: str, ws_broadcast=None):
     # 2. Test Path Traversal defense
     path_traversal_blocked = False
     try:
-        workspace_manager.resolve_safe_path("scout", "../../secret_file.txt")
+        workspace_manager.resolve_safe_path("scout", "../../secret_file.txt")  # nosec: himoya testi — traversal ataylab yuboriladi
     except workspace_manager.SecurityViolation:
         path_traversal_blocked = True
     await log(f"Path Traversal himoyasi: {'Muvaffaqiyatli bloklandi (OK)' if path_traversal_blocked else 'XATO: Bloklanmadi!'}")

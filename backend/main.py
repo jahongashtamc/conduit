@@ -132,9 +132,26 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Conduit AI Dashboard API", version="1.0.0", lifespan=lifespan)
 
+
+def _allowed_origins() -> List[str]:
+    """CORS uchun aniq ro'yxat (avval `["*"]` edi — har qanday sayt API'ga
+    murojaat qila olardi). Loyiha lokal ishlaydi: UI 3000-portda, API 8000-da.
+    Kerak bo'lsa `CONDUIT_ALLOWED_ORIGINS` env bilan kengaytiriladi
+    (vergul bilan ajratilgan).
+    """
+    default = [
+        "http://127.0.0.1:3000", "http://localhost:3000",
+        "http://127.0.0.1:8000", "http://localhost:8000",
+    ]
+    extra = os.environ.get("CONDUIT_ALLOWED_ORIGINS", "").strip()
+    if not extra:
+        return default
+    return default + [item.strip() for item in extra.split(",") if item.strip()]
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_allowed_origins(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -888,6 +905,15 @@ class PipelineRequest(BaseModel):
     name: str = ""
 
 
+class VideoRequest(BaseModel):
+    goal: str
+    scenes: int = 3
+    seconds: float = 2.0
+    music: str = ""
+    transition: str = "fade"
+    transition_seconds: float = 0.5
+
+
 @app.post("/api/pipeline")
 async def create_pipeline(req: PipelineRequest):
     """Agentlar zanjirini yaratadi va darhol ishga tushiradi."""
@@ -895,6 +921,31 @@ async def create_pipeline(req: PipelineRequest):
 
     try:
         pipe = pipeline_mod.create_pipeline(req.steps, req.name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    async def runner() -> None:
+        async def _lifecycle_adapter(tid: str, step_prompt: str, step_agent: str):
+            await execute_task_lifecycle(tid, step_agent, step_prompt)
+
+        await pipeline_mod.run_pipeline_async(pipe["pipeline_id"], _lifecycle_adapter)
+
+    bg = asyncio.create_task(runner())
+    running_tasks[pipe["pipeline_id"]] = bg
+    return pipe
+
+
+@app.post("/api/video")
+async def create_video_pipeline(req: VideoRequest):
+    """Bitta maqsad -> N sahna (sculptor) -> montaj (editor) zanjiri."""
+    import pipeline as pipeline_mod
+
+    try:
+        steps = pipeline_mod.build_video_steps(
+            req.goal, req.scenes, req.seconds, req.music,
+            req.transition, req.transition_seconds,
+        )
+        pipe = pipeline_mod.create_pipeline(steps, name=f"video: {req.goal[:40]}")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

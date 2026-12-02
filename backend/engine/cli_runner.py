@@ -5,7 +5,9 @@ import json
 import logging
 import time
 import asyncio
+import shlex
 import shutil
+import subprocess
 import psutil
 from typing import Dict, Any, Optional, Callable, Tuple
 
@@ -17,6 +19,12 @@ import workspace_manager
 import user_memory
 import security_guard
 import agent_env
+
+try:  # Umumiy agent kontrakti (universallik + halollik) — bitta manbadan.
+    from agent_contract import build_agent_contract
+except ImportError:  # modul bo'lmasa prompt kontraktsiz yig'iladi (agent ishlayveradi)
+    def build_agent_contract() -> str:  # type: ignore[misc]
+        return ""
 
 LOGGER = logging.getLogger("nexus.cli_runner")
 
@@ -336,11 +344,100 @@ def check_model_error(output_text: str) -> Optional[str]:
         or "api error: 401" in out_lower
     ):
         return "Auth xatosi: API kalit/credential yaroqsiz yoki yo'q (401) — zaxira modelga o'tish kerak"
-    if "unrecognized_model" in out_lower or "unrecognized model" in out_lower or "model tanilmadi" in out_lower:
-        return "Model xatosi: Tanilmagan model (Unrecognized model)"
+    if any(marker in out_lower for marker in _UNKNOWN_MODEL_MARKERS):
+        return "Model xatosi: Tanilmagan model (Unrecognized model / invalid model selection)"
     if "econnrefused" in out_lower or "connection refused" in out_lower:
         return "Ulanish xatosi: CLI gateway javob bermayapti (ECONNREFUSED)"
     return None
+
+
+# Har xil CLI'lar "model yo'q" xatosini turlicha yozadi. Ro'yxatga yangi
+# dvigatel qo'shilganda uning matni ham shu yerga qo'shiladi — aks holda
+# zaxira modelga o'tish ishga tushmaydi va vazifa sababsiz BLOCKED bo'ladi.
+_UNKNOWN_MODEL_MARKERS = (
+    "unrecognized_model",
+    "unrecognized model",
+    "model tanilmadi",
+    "invalid model selection",
+    "not recognized as a known model",
+    "unknown model",
+    "model not found",
+)
+
+
+def is_unknown_model_error(error_text: Optional[str]) -> bool:
+    """Xato aynan "model tanilmadi" haqidami (429/auth emas)."""
+    low = (error_text or "").lower()
+    return any(marker in low for marker in _UNKNOWN_MODEL_MARKERS)
+
+
+def parse_models_output(text: str) -> list[tuple[str, str]]:
+    """`<id>\\t<nom>` qatorlarini (id, nom) juftliklariga aylantiradi."""
+    models: list[tuple[str, str]] = []
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line or "\t" not in line:
+            continue
+        model_id, display = line.split("\t", 1)
+        model_id, display = model_id.strip(), display.strip()
+        if model_id and display:
+            models.append((model_id, display))
+    return models
+
+
+def probe_engine_models(
+    engine_meta: Dict[str, Any], cwd: Optional[str] = None
+) -> list[tuple[str, str]]:
+    """`models_command` orqali CLI'ning amaldagi model ro'yxatini oladi.
+
+    Config'dagi model nomi eskirgan bo'lsa (CLI o'z katalogini yangilagan),
+    vazifa bloklanmasdan ishlaydigan modelga o'tish uchun ishlatiladi.
+    Buyruq ishlamasa yoki format boshqacha bo'lsa — bo'sh ro'yxat.
+    """
+    cmd = engine_meta.get("models_command")
+    if not cmd:
+        return []
+    argv = shlex.split(cmd) if isinstance(cmd, str) else [str(part) for part in cmd]
+    if not argv:
+        return []
+    try:
+        proc = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        LOGGER.warning("Model ro'yxati olinmadi (%s): %s: %s", cmd, type(exc).__name__, exc)
+        return []
+    if proc.returncode != 0:
+        LOGGER.warning("Model ro'yxati buyrug'i %s kod bilan tugadi: %s", proc.returncode, (proc.stderr or "")[:200])
+    return parse_models_output(proc.stdout or "")
+
+
+def pick_discovered_model(models: list[tuple[str, str]], preferred: str) -> str:
+    """Ro'yxatdan `preferred` ga eng mos modelni tanlaydi (effort nomi bo'yicha).
+
+    Masalan preferred="Gemini 3.8 Flash (Medium)" va mavjudlari
+    "Gemini 4 Hydrogen (Medium|Low)" bo'lsa — Medium variantini oladi.
+    """
+    if not models:
+        return ""
+    pref = (preferred or "").strip().lower()
+    effort = ""
+    if "(" in pref and ")" in pref:
+        effort = pref[pref.rfind("(") + 1 : pref.rfind(")")].strip()
+    if effort:
+        for model_id, display in models:
+            if effort in display.lower():
+                return model_id
+    return models[0][0]
+
 
 
 def _goal_wants_screenshot(goal_lower: str) -> bool:
@@ -624,6 +721,11 @@ async def run_cli_subprocess(
                 "CONDUIT_AGENT": subagent,
                 "CONDUIT_TASK_ID": task_id,
                 "CONDUIT_TASK_STARTED_AT": str(time.time()),
+                # Loyiha ildizi: agent o'z workspace'ida turibdi, lekin sentinel
+                # kabi toollar butun loyihani tekshirishi kerak bo'ladi.
+                "CONDUIT_PROJECT_ROOT": os.path.abspath(
+                    os.path.join(os.path.dirname(__file__), "..", "..")
+                ),
             })
             if engine_meta.get("isolated_home"):
                 extra_env.update(agent_env.isolated_home(True))
@@ -854,30 +956,45 @@ async def run_cli_subprocess(
         run_res = await execute_with_model(primary_model)
         if not run_res.get("success") and run_res.get("model_error"):
             primary_err = run_res.get("model_error")
-            # 2. Zaxira modelga o'tish
-            if fallback_model and fallback_model != primary_model:
-                switch_msg = f"Asosiy model [{primary_model}] xatosi: {primary_err}. Avtomatik zaxira modelga [{fallback_model}] o'tilmoqda..."
+            # 2. Nomzodlar: birinchi navbatda CLI'ning o'z model ro'yxatidan
+            #    topilgan amaldagi model (config eskirgan bo'lsa ham ishlaydi),
+            #    keyin config'dagi zaxira model.
+            candidates: list[str] = []
+            if is_unknown_model_error(primary_err):
+                discovered = pick_discovered_model(
+                    probe_engine_models(engine_meta, ws_dir), primary_model
+                )
+                if discovered:
+                    candidates.append(discovered)
+            if fallback_model:
+                candidates.append(fallback_model)
+
+            tried: list[str] = [primary_model]
+            for candidate in candidates:
+                if not candidate or candidate in tried:
+                    continue
+                tried.append(candidate)
+                switch_msg = (
+                    f"Asosiy model [{primary_model}] xatosi: {primary_err}. "
+                    f"Avtomatik zaxira modelga [{candidate}] o'tilmoqda..."
+                )
                 database.add_log(task_id, subagent, "WARNING", switch_msg)
                 if ws_broadcast:
                     await ws_broadcast({"type": "log", "task_id": task_id, "data": {"agent_name": subagent, "level": "WARN", "message": switch_msg}})
-                
-                fallback_res = await execute_with_model(fallback_model)
+
+                fallback_res = await execute_with_model(candidate)
                 if fallback_res.get("success"):
                     return with_usage(fallback_res)
-                else:
-                    fb_err = fallback_res.get("model_error") or "Zaxira model ham muvaffaqiyatsiz bo'ldi."
-                    final_err = f"Model xatosi (429/tanilmadi): [{primary_model} -> {fallback_model}]: {fb_err}"
-                    database.add_log(task_id, subagent, "ERROR", final_err)
-                    return with_usage({
-                        "success": False,
-                        "is_blocked": True,
-                        "error": final_err,
-                        "output": fallback_res.get("output", "")
-                    })
-            else:
-                final_err = f"Model xatosi [{primary_model}]: {primary_err}"
-                database.add_log(task_id, subagent, "ERROR", final_err)
-                return with_usage({"success": False, "is_blocked": True, "error": final_err, "output": run_res.get("output", "")})
+
+            others = ", ".join(tried[1:]) if len(tried) > 1 else "zaxira model yo'q"
+            final_err = f"Model xatosi (429/tanilmadi): [{primary_model} -> {others}]: {primary_err}"
+            database.add_log(task_id, subagent, "ERROR", final_err)
+            return with_usage({
+                "success": False,
+                "is_blocked": True,
+                "error": final_err,
+                "output": run_res.get("output", "")
+            })
 
         if isinstance(run_res, dict) and stream_final.get("text"):
             run_res["final_text"] = stream_final["text"]
@@ -930,6 +1047,38 @@ def load_inner_guides(subagent: str) -> str:
     return "## Ichki bosqich ko'rsatmalari (inner/*.md)\n" + "\n\n".join(parts) + "\n\n"
 
 
+def build_agent_prompt(subagent: str, role_text: str, task_goal: str,
+                       style_context: str = "", allowed: Optional[list] = None) -> str:
+    """Subagent promptini yig'adi (rol + inner qadamlar + umumiy kontrakt).
+
+    Alohida funksiya — chunki testlar prompt tarkibini (kontrakt, ruxsat
+    etilgan toollar, VERDICT formati) to'g'ridan-to'g'ri tekshira oladi.
+    """
+    allowed_list = list(allowed or [])
+    parts = [
+        f"Sen '{subagent}' subagentining haqiqiy ijrochisisan. Vazifani O'ZING bajaring.\n\n",
+        f"## Roling (role.md)\n{role_text}\n\n",
+        load_inner_guides(subagent),
+        build_agent_contract(),
+        f"## Vazifa\n{task_goal}\n\n",
+    ]
+    if style_context:
+        parts.append(f"## Foydalanuvchi uslubi\n{style_context}\n\n")
+    parts.append(
+        "## Qoidalar (qat'iy)\n"
+        "1. FAQAT yuqoridagi vazifani bajar. So'ralmagan ish, qo'shimcha fayl o'qish, "
+        "boshqa papkalarni o'rganish, kod o'zgartirish yoki qo'shimcha buyruq chaqirish TAQIQLANGAN.\n"
+        "2. Vazifa noaniq bo'lsa — taxmin qilma, foydalanuvchidan aniq so'ra.\n"
+        "3. Ishchi papkada tools.py bor. Toollarni o'zing bajaring: python tools.py <tool> [args]\n"
+        f"4. Senga ruxsat etilgan toollar: {', '.join(allowed_list)}. Boshqa tool ishlatish taqiqlanadi.\n"
+        "5. CLI sintaksisi kerak bo'lsa, faqat `conduit --help` yoki `conduit list --json` bilan cheklan.\n"
+        "6. Yolg'on natija chiqarma — har amal real chiqish bilan tasdiqlansin.\n"
+        '7. Yakunda o\'z ishingni tekshir: python tools.py check_goal "<vazifa>" "{}"\n'
+        "8. Oxirgi qator aynan shu formatda bo'lsin: VERDICT: PASS <qisqa dalil> yoki VERDICT: FAIL <sabab>\n"
+    )
+    return "".join(parts)
+
+
 async def run_real_agent_loop(
     task_id: str,
     subagent: str,
@@ -947,6 +1096,13 @@ async def run_real_agent_loop(
     """
     start = start_total_time or time.time()
     step_durations: Dict[str, float] = {}
+    # 3D vazifalari oldingi modelga taqlid qilmasligi uchun ish papkasini
+    # tozalaymiz: eski skript/render/model fayllari history/ ga ko'chadi.
+    if subagent == "sculptor":
+        try:
+            workspace_manager.archive_generated_artifacts(subagent, task_id)
+        except Exception as exc:
+            LOGGER.error("Sculptor workspace arxivlanmadi: %s: %s", type(exc).__name__, exc)
     cfg = load_engine_config()
     chosen_engine = engine_key or cfg.get("active_engine", "claude_code")
     engine_meta = cfg.get("engines", {}).get(chosen_engine, {})
@@ -991,23 +1147,7 @@ async def run_real_agent_loop(
         LOGGER.error("Agent uslubi konteksti olinmadi: %s: %s", type(exc).__name__, exc)
         style_context = ""
 
-    agent_prompt = (
-        f"Sen '{subagent}' subagentining haqiqiy ijrochisisan. Vazifani O'ZING bajaring.\n\n"
-        f"## Roling (role.md)\n{role_text}\n\n"
-        + load_inner_guides(subagent)
-        + f"## Vazifa\n{task_goal}\n\n"
-        + (f"## Foydalanuvchi uslubi\n{style_context}\n\n" if style_context else "")
-        + "## Qoidalar (qat'iy)\n"
-        "1. FAQAT yuqoridagi vazifani bajar. So'ralmagan ish, qo'shimcha fayl o'qish, "
-        "boshqa papkalarni o'rganish, kod o'zgartirish yoki qo'shimcha buyruq chaqirish TAQIQLANGAN.\n"
-        "2. Vazifa noaniq bo'lsa — taxmin qilma, foydalanuvchidan aniq so'ra.\n"
-        "3. Ishchi papkada tools.py bor. Toollarni o'zing bajaring: python tools.py <tool> [args]\n"
-        f"4. Senga ruxsat etilgan toollar: {', '.join(allowed)}. Boshqa tool ishlatish taqiqlanadi.\n"
-        "5. CLI sintaksisi kerak bo'lsa, faqat `conduit --help` yoki `conduit list --json` bilan cheklan.\n"
-        "6. Yolg'on natija chiqarma — har amal real chiqish bilan tasdiqlansin.\n"
-        '7. Yakunda o\'z ishingni tekshir: python tools.py check_goal "<vazifa>" "{}"\n'
-        "8. Oxirgi qator aynan shu formatda bo'lsin: VERDICT: PASS <qisqa dalil> yoki VERDICT: FAIL <sabab>\n"
-    )
+    agent_prompt = build_agent_prompt(subagent, role_text, task_goal, style_context, allowed)
 
     clean_prompt = agent_prompt.replace('"', '\\"').replace("\n", " ")
     # PLANNER qadami: agent sessiyasi bitta bo'lgani uchun reja agent ichida
@@ -1023,11 +1163,10 @@ async def run_real_agent_loop(
 
     max_attempts = 2
     result = None
+    doer_started = time.time()
     for attempt in range(1, max_attempts + 1):
-        t_doer = time.time()
         await notify("doer", "working", out=f"agy agent ishga tushdi (urinish {attempt}/{max_attempts})")
         res = await run_cli_subprocess(task_id, subagent, agent_prompt, engine_key, ws_broadcast, stream_json=True)
-        dur_doer = round(time.time() - t_doer, 2)
 
         if res.get("heartbeat_timeout") and attempt < max_attempts:
             database.add_log(task_id, subagent, "WARN", f"agy qotdi, yangi jarayon bilan qayta urinilmoqda ({attempt}/{max_attempts})")
@@ -1040,7 +1179,10 @@ async def run_real_agent_loop(
 
     # stream-json rejada yakuniy matn result hodisasidan keladi (to'liq javob).
     out_text = result.get("final_text") or result.get("output", "") or ""
-    dur_doer = step_durations.get("doer", 0.0)
+    # Ilgari bu yerda step_durations.get("doer", 0.0) turardi va u haqiqiy
+    # o'lchangan vaqtni 0.0 bilan almashtirardi — UI 3 daqiqalik ishni
+    # "0s" deb ko'rsatardi. Endi urinishlar (retry) bilan birga o'lchanadi.
+    dur_doer = round(time.time() - doer_started, 2)
 
     # DOER qadamiga agentning HAQIQIQIY chiqishini yozamiz — oldin bu yerda
     # faqat "agy agent ishga tushdi" placeholderi qolardi va UI juda sodda
@@ -1284,7 +1426,10 @@ async def run_agent_loop(
                     doer_out_summary = (
                         f"Amal: tools.py video_render (haqiqiy montaj)\n"
                         f"Kirish kliplari: {', '.join(vid['inputs'])}\n"
-                        f"Video: {vid['video_path']}\nKadrlar: {vid['frames']} @ {vid['fps']}fps\n"
+                        f"Video: {vid['video_path']}\n"
+                        f"O'lcham: {vid.get('width')}x{vid.get('height')}, kadrlar: {vid['frames']} @ {vid['fps']}fps\n"
+                        f"Davomiylik: {vid.get('validation', {}).get('duration')}s, ovoz: "
+                        f"{'bor' if vid.get('validation', {}).get('has_audio') else 'yo‘q'}\n"
                         f"Hajm: {vid['bytes']}b"
                     )
                 else:
@@ -1322,22 +1467,39 @@ async def run_agent_loop(
             inst = subagent
             inst_ok = False
             if inst == "inst_blender":
-                model_type = "sphere" if ("sfera" in task_goal.lower() or "sphere" in task_goal.lower()) else "cube"
+                # Shakl vazifa matnidan olinadi. Avval faqat sfera/kub bor edi va
+                # sfera uchun `primitive_sphere_add(size=...)` yozilardi — bunday
+                # operator Blender'da yo'q (`primitive_uv_sphere_add` kerak),
+                # natijada demo "blender_headless_exec xato" bilan FAIL bo'lardi.
+                goal_l = task_goal.lower()
+                shape_map = (
+                    (("sfera", "sphere", "шар"), "sphere", "primitive_uv_sphere_add(radius=1.0)"),
+                    (("silindr", "cylinder", "цилиндр"), "cylinder", "primitive_cylinder_add(radius=0.8, depth=2.0)"),
+                    (("konus", "cone", "конус"), "cone", "primitive_cone_add(radius1=1.0, depth=2.0)"),
+                    (("torus", "halqa", "ring", "бублик"), "torus", "primitive_torus_add(major_radius=1.0, minor_radius=0.25)"),
+                    (("tekislik", "plane", "плоскость"), "plane", "primitive_plane_add(size=2.0)"),
+                )
+                model_type, op_call = "cube", "primitive_cube_add(size=2.0)"
+                for keywords, kind, call in shape_map:
+                    if any(word in goal_l for word in keywords):
+                        model_type, op_call = kind, call
+                        break
                 model_title = f"{model_type}_3d_model"
                 bpy_code = (
                     f"import bpy\n"
-                    f"bpy.ops.mesh.primitive_{model_type}_add(size=2.0)\n"
+                    f"bpy.ops.mesh.{op_call}\n"
                     f"bpy.context.object.name = '{model_title}'\n"
                 )
-                database.add_log(task_id, inst, "INFO", "Doer blender_headless_exec bilan headless render qilmoqda...")
+                database.add_log(task_id, inst, "INFO", f"Doer blender_headless_exec bilan headless render qilmoqda ({model_type})...")
                 shot_res = tools.tool_blender_headless(bpy_code, model_name=model_title, agent_id=inst)
-                screenshot_path = shot_res.get("output_render", "")
-                preview_url = shot_res.get("web_preview_url", "")
+                screenshot_path = shot_res.get("output_render", "") or ""
+                preview_url = shot_res.get("web_preview_url", "") or ""
                 inst_ok = bool(shot_res.get("success"))
                 if inst_ok:
                     doer_out_summary = f"Amal: tools.py blender_headless_exec {model_title}\nRender: {screenshot_path}"
                 else:
-                    doer_out_summary = f"blender_headless_exec xato: {shot_res.get('error')}"
+                    fail_reason = shot_res.get("error") or "sabab noma'lum"
+                    doer_out_summary = f"blender_headless_exec xato: {fail_reason}"
             elif inst == "inst_video":
                 database.add_log(task_id, inst, "INFO", "Doer video_render bilan haqiqiy kliplardan MP4 yaratmoqda...")
                 clips = tools.extract_media_paths(task_goal)
@@ -1347,7 +1509,12 @@ async def run_agent_loop(
                 )
                 inst_ok = bool(vid.get("success"))
                 if inst_ok:
-                    doer_out_summary = f"Amal: tools.py video_render\nVideo: {vid['video_path']}\nKadrlar: {vid['frames']} @ {vid['fps']}fps"
+                    doer_out_summary = (
+                        f"Amal: tools.py video_render\nVideo: {vid['video_path']}\n"
+                        f"O'lcham: {vid.get('width')}x{vid.get('height')}, kadrlar: {vid['frames']} @ {vid['fps']}fps\n"
+                        f"Davomiylik: {vid.get('validation', {}).get('duration')}s, ovoz: "
+                        f"{'bor' if vid.get('validation', {}).get('has_audio') else 'yo‘q'}"
+                    )
                 else:
                     doer_out_summary = f"video_render xato: {vid.get('error')}"
             elif inst == "inst_image":

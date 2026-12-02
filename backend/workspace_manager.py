@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import shutil
+import time
 from pathlib import Path
 
 LOGGER = logging.getLogger("conduit.workspace")
@@ -52,6 +53,45 @@ def get_agent_workspace(agent_id: str) -> str:
     return ws_path
 
 get_workspace_path = get_agent_workspace
+
+_ARCHIVABLE_EXTENSIONS = {
+    ".py", ".png", ".jpg", ".jpeg", ".webp", ".blend", ".blend1",
+    ".glb", ".gltf", ".fbx", ".obj", ".stl", ".mp4", ".mov",
+}
+
+
+def archive_generated_artifacts(agent_id: str, task_id: str) -> int:
+    """Oldingi vazifa artefaktlarini history/ ga ko'chiradi.
+
+    Nima uchun: agent ish papkasida oldingi model skripti va renderini ko'rsa,
+    yangi vazifani ham o'shanga taqlid qilib yaratadi ("3d model yarat" ->
+    yana mashina). Har vazifa toza papkada boshlanishi kerak. tools.py,
+    .agents/ va evidence/ tegilmaydi; eski natijalar history/ da saqlanadi.
+    """
+    ws_dir = get_agent_workspace(agent_id)
+    safe_task = "".join(ch for ch in (task_id or "task") if ch.isalnum() or ch in ("_", "-"))[:80] or "task"
+    dest = os.path.join(ws_dir, "history", f"{time.strftime('%Y%m%d-%H%M%S')}_{safe_task}")
+    moved = 0
+    try:
+        entries = [e for e in os.scandir(ws_dir) if e.is_file()]
+    except OSError as exc:
+        LOGGER.error("Workspace artefaktlarini o'qish xatosi (%s): %s", ws_dir, exc)
+        return 0
+    for entry in entries:
+        name = entry.name
+        ext = os.path.splitext(name)[1].lower()
+        if name in ("tools.py",) or ext not in _ARCHIVABLE_EXTENSIONS:
+            continue
+        try:
+            os.makedirs(dest, exist_ok=True)
+            shutil.move(entry.path, os.path.join(dest, name))
+            moved += 1
+        except OSError as exc:
+            LOGGER.error("Artefakt arxivlanmadi (%s): %s", entry.path, exc)
+    if moved:
+        LOGGER.info("%s: %s ta eski artefakt history/ ga ko'chirildi", agent_id, moved)
+    return moved
+
 
 def resolve_safe_path(agent_id: str, target_relative_path: str) -> str:
     """

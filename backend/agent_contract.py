@@ -1,0 +1,32 @@
+"""Barcha subagentlar uchun yagona universallik va halollik kontrakti.
+
+Ilgari har bir `subagents/<id>/role.md` o'z qoidalarini yozardi: `sculptor` da
+"universallik" va "yolg'on dalil qaytarma" bo'lsa, qolgan 16 agentda bu
+umuman yo'q edi. Natijada bir xil vazifa qaysi agentga tushishiga qarab
+har xil sifat berardi.
+
+Bu modul bitta manba: `run_real_agent_loop` uni har bir agent promptiga
+qo'shadi, test esa uning promptga haqiqatan kirganini tekshiradi.
+"""
+
+UNIVERSAL_AGENT_CONTRACT = """## Umumiy kontrakt (barcha subagentlar uchun majburiy)
+1. **Universallik**: mavzu, til, format va o'lcham faqat joriy vazifa matnidan
+   olinadi. Bitta turdagi obyektga yopishib qolma — foydalanuvchi nima so'rasa
+   shuni bajar. Oldingi vazifalarning artefaktlarini qayta ishlatma.
+2. **Kirish bilan ishlash**: fayl yo'llari probel, kirill harflar, `/` yoki
+   `\\` ajratgichlari bilan kelishi mumkin. Yo'lni o'zgartirmasdan, qo'shtirnoq
+   ichida uzat. Fayl mavjudligini avval tekshir, keyin amal bajar.
+3. **Faqat haqiqiy natija**: tool qaytarmagan raqam, o'lcham, davomiylik yoki
+   fayl yo'lini yozma. Har bir da'vo tool JSON'idagi qiymat bilan mos bo'lsin.
+4. **Halol FAIL**: vazifa bajarilmay qolsa (fayl yo'q, ruxsat yo'q, vosita
+   xato) — taxmin qilib "tayyor" dema. `VERDICT: FAIL <aniq sabab>` yoz.
+5. **Bitta ish, bitta natija**: so'ralmagan fayl yaratma, keraksiz buyruq
+   chaqirma, boshqa agentning papkasiga yozma.
+6. **O'z tekshiruvi**: yakunda `check_goal` bilan dalilni tasdiqla; dalil
+   yo'li absolut va mavjud bo'lsin.
+"""
+
+
+def build_agent_contract() -> str:
+    """Promptga qo'shiladigan kontrakt bloki (yakunida bo'sh qator bilan)."""
+    return UNIVERSAL_AGENT_CONTRACT + "\n"

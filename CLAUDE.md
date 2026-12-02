@@ -37,14 +37,16 @@ instrumentlarni chaqiradi. To'liq sxema uchun `python tools.py list_tools`:
 - `python tools.py run_process command` — Tizim jarayonini ishga tushiradi.
 - `python tools.py get_logs [target]` — Jarayon loglarini qaytaradi.
 - `python tools.py check_goal goal evidence_json` — Maqad dalil asosida tekshiradi (eski dalil rad etiladi).
-- `python tools.py blender_headless_exec bpy_code [model]` — Blender headless 3D model/render yaratadi.
+- `python tools.py blender_headless_exec bpy_code [model] [preview|final]` — Blender headless 3D model/render yaratadi (bitta render, sifat profili bilan).
 - `python tools.py blender_video script.py [out.mp4] [fps]` — Haqiqiy Blender animatsiya videosini render qiladi.
+- `python tools.py blender_anim_scene goal [seconds] [out.mp4] [fps]` — Vazifa matnidan 3D animatsiya MP4 (kamera orbitasi) render qiladi — bpy skript yozish shart emas.
 - `python tools.py runscript subagent script.py code` — Izolyatsiyalangan workspace'da skript bajaradi.
 - `python tools.py figma_sync [file_key] [requirement]` — Figma REST API'dan haqiqiy fayl ma'lumotlarini oladi.
 - `python tools.py gen_image prompt [w] [h] [out]` — Haqiqiy PNG rasm yaratadi.
-- `python tools.py video_render spec_with_clip_paths [seconds] [audio_path]` — Haqiqiy kirish kliplaridan MP4 montaj qiladi.
+- `python tools.py video_render spec_with_clip_paths [seconds] [audio_path] [--transition nom] [--music fayl]` — Haqiqiy kirish kliplaridan MP4 montaj qiladi (xfade o'tishlar, musiqa/ducking bilan).
 - `python tools.py anim_render keyframes_json [seconds]` — Haqiqiy GIF animatsiya yaratadi.
 - `python tools.py notion_api action` — Notion API (token bo'lmasa xato qaytaradi).
+- `python tools.py security_scan path [max_files]` — Loyiha kodini statik xavfsizlik qoidalari bilan tekshiradi (fayl:qator bilan topilmalar).
 - `python tools.py slack_api action channel text` — Slack API (token bo'lmasa xato qaytaradi).
 - `python tools.py voice_speak text [category] [language] [out.wav]` — Lokal ovoz bilan matnni WAV ga aylantiradi.
 - `python tools.py voice_clone text reference.wav [category] [out.wav]` — Namuna ovoz uslubini matnga o'tkazadi.

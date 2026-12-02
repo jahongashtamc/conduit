@@ -27,13 +27,52 @@ def test_adapter_app_metadata_and_formats():
 
 def test_blender_headless_preview_settings():
     script = app_adapter.build_blender_headless_script("import bpy\n")
-    assert "cycles.samples = 16" in script
-    assert "cycles.use_denoising = True" in script
-    assert "resolution_percentage = 50" in script
-    with patch.dict(os.environ, {"NEXUS_BLENDER_SAMPLES": "8", "NEXUS_BLENDER_SCALE": "80"}):
+    # Preview profili: EEVEE, bitta render, haqiqiy meta.
+    assert "BLENDER_EEVEE" in script
+    assert "NEXUS_RENDER_META" in script
+    assert "NEXUS_RENDER_DEFERRED" in script
+    assert "taa_render_samples = 64" in script
+    with patch.dict(os.environ, {"NEXUS_BLENDER_SAMPLES": "8"}):
         custom = app_adapter.build_blender_headless_script("import bpy\n")
-    assert "cycles.samples = 8" in custom
-    assert "resolution_percentage = 80" in custom
+    assert "taa_render_samples = 8" in custom
+
+
+def test_blender_headless_final_profile():
+    with patch.dict(os.environ, {"NEXUS_BLENDER_QUALITY": "final"}):
+        script = app_adapter.build_blender_headless_script("import bpy\n")
+    assert "CYCLES" in script
+    assert "cycles.samples = 48" in script
+    assert "NEXUS_RENDER_META" in script
+
+
+def test_validate_render_image_rejects_blank(tmp_path):
+    from PIL import Image
+
+    blank = tmp_path / "blank.png"
+    Image.new("RGB", (800, 600), (12, 12, 12)).save(blank)
+    res = app_adapter.validate_render_image(str(blank))
+    assert res["valid"] is False
+    assert any("bir xil" in issue for issue in res["issues"])
+
+
+def test_validate_render_image_rejects_tiny(tmp_path):
+    from PIL import Image
+
+    tiny = tmp_path / "tiny.png"
+    Image.effect_noise((200, 120), 64).convert("RGB").save(tiny)
+    res = app_adapter.validate_render_image(str(tiny))
+    assert res["valid"] is False
+    assert any("kichik" in issue for issue in res["issues"])
+
+
+def test_validate_render_image_accepts_noise(tmp_path):
+    from PIL import Image
+
+    good = tmp_path / "good.png"
+    Image.effect_noise((1280, 720), 64).convert("RGB").save(good)
+    res = app_adapter.validate_render_image(str(good))
+    assert res["valid"] is True, res["issues"]
+    assert res["width"] == 1280 and res["height"] == 720
 
 
 def test_promote_blender_artifact_replaces_stale_file(tmp_path):
@@ -70,6 +109,16 @@ def test_blender_headless_execution():
     assert os.path.exists(res["output_render"])
     assert res["execution_time_seconds"] >= 0
     assert res["web_preview_url"] is not None
+    assert res["validation"]["valid"] is True, res["validation"]
+    assert res["quality"] == "preview"
+    if app_adapter.find_app_executable("blender"):
+        assert res["render"]["width"] >= 1280
+        assert res["render"]["engine"] in ("BLENDER_EEVEE", "CYCLES")
+        assert "framing" in res["render"]
+        assert res["render"]["framing"]["adjusted"] in (True, False)
+    else:
+        # Blender o'rnatilmagan CI muhiti: simulyatsiya rendereri ishlaydi.
+        assert res["render"]["engine"] == "simulation"
 
 def test_run_isolated_script():
     code = "import math\nprint(f'Cube diagonal: {math.sqrt(3):.3f}')\n"

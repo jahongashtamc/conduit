@@ -55,3 +55,12 @@ sana | vazifa turi | taxmin | haqiqiy
 2026-11-27 19:45 | CI 4 job yashil: osilish/modul-runner/font/voice | taxmin 60 daqiqa | haqiqiy ~110 daqiqa (17:55-19:45) | backend 295, voice 57
 2026-11-27 20:20 | CI 4 job yashil (Windows 28daq -> 97s) | taxmin 30 daqiqa | haqiqiy ~60 daqiqa (19:20-20:20) | backend 276, voice 51, win 46 modul
 2026-11-27 21:45 | model yuklash + duplikat hodisa + CI 4/4 | taxmin 40 daqiqa | haqiqiy ~60 daqiqa (20:45-21:45) | backend 277, voice 60
+2026-12-01 21:35 | video montaj: audio + o'lcham + POSIX yo'l tuzatildi | taxmin 50 daqiqa | haqiqiy ~75 daqiqa (20:20-21:35) | backend 309, yangi 8 test, real editor vazifa PASS
+2026-12-01 21:35 | video montaj: audio + olcham + POSIX yol tuzatildi | taxmin 50 daqiqa | haqiqiy ~75 daqiqa (20:20-21:35) | backend 309, yangi 8 test, real editor vazifa PASS
+2026-12-01 21:52 | montaj: xfade otishlar + musiqa ducking | taxmin 40 daqiqa | haqiqiy ~35 daqiqa (21:17-21:52) | backend 313, 12 montaj testi, real editor PASS
+2026-12-01 22:40 | avtonom video zanjiri: matn -> blender animatsiya -> montaj | taxmin 60 daqiqa | haqiqiy ~45 daqiqa (21:55-22:40) | pipeline PASS 2 qadam, 9 yangi test
+2026-12-01 23:20 | subagent universalligi: yagona kontrakt + animator olchami | taxmin 45 daqiqa | haqiqiy ~40 daqiqa (22:42-23:20) | 11 yangi test, backend yashil
+2026-12-01 23:55 | inst_blender xato + demo qamrovi + error matni | taxmin 35 daqiqa | haqiqiy ~35 daqiqa (23:20-23:55) | 4 demo PASS, 14 universallik testi
+2026-12-02 00:55 | sentinel security_scan + CORS + byudjet doctor | taxmin 60 daqiqa | haqiqiy ~60 daqiqa (23:55-00:55) | 10 agent demo, 13 yangi test
+2026-12-02 02:05 | offline Notion/Slack/Figma + scout CAPTCHA aniqligi | taxmin 55 daqiqa | haqiqiy ~65 daqiqa (01:00-02:05) | 3 demo PASS, 12 yangi test
+2026-12-02 10:20 | kop sahnali video shabloni + artefakt barqarorligi | taxmin 60 daqiqa | haqiqiy ~75 daqiqa (09:05-10:20) | real 2 sahna video PASS, 18 test

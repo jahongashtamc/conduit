@@ -15,6 +15,7 @@ import os
 import sys
 import json
 import re
+import struct
 import logging
 import time
 import glob
@@ -24,7 +25,7 @@ import urllib.request
 import urllib.error
 import urllib.parse
 from typing import Dict, Any, List, Optional
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageStat
 
 from engine.heavy_engine import get_ffmpeg_binary
 
@@ -333,6 +334,85 @@ def build_scene_script_from_goal(goal: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def parse_duration_seconds(goal: str, default: float = 3.0, max_seconds: float = 12.0) -> float:
+    """Vazifa matnidan video davomiyligini oladi: "3 soniya", "5 sekund", "8s".
+
+    Topilmasa `default` qaytadi, `max_seconds` bilan cheklanadi (uzun animatsiya
+    headless Blender'da juda sekin va byudjetni yeb qo'yadi).
+    """
+    pattern = re.compile(
+        r"(\d+(?:[.,]\d+)?)\s*(?:soniya|sekund|sek\.?|sec|s(?![a-z])|секунд|сек)",
+        re.IGNORECASE,
+    )
+    for match in pattern.finditer(goal or ""):
+        try:
+            value = float(match.group(1).replace(",", "."))
+        except (TypeError, ValueError):
+            continue
+        if value > 0:
+            return round(min(value, max_seconds), 2)
+    return default
+
+
+def build_animated_scene_script(goal: str, seconds: float = 3.0, fps: int = 24,
+                                higher_quality: bool = False) -> str:
+    """Statik sahnadan hairanma (turntable) animatsiya skripti yasaydi.
+
+    Kamera bo'sh obyektga bog'lanadi va obyekt 360° aylanadi — shunda har
+    qanday sahnada ham haqiqiy harakat bo'ladi (qo'lda kadr yozish shart emas).
+    Kadr soni `seconds * fps` (maksimum 150), aks holda headless render juda
+    cho'zilib ketadi.
+    """
+    base = build_scene_script_from_goal(goal)
+    duration = max(float(seconds or 3.0), 0.5)
+    frames = max(8, min(int(round(duration * max(fps, 1))), 150))
+    goal_lower = (goal or "").lower()
+    if "1080" in goal_lower:
+        width, height = 1920, 1080
+    elif "720" in goal_lower:
+        width, height = 1280, 720
+    else:
+        width, height = 1280, 720
+    sample_count = 64 if higher_quality else 32
+    lines = [
+        "# --- Conduit turntable animatsiyasi (video) ---",
+        "_scene = bpy.context.scene",
+        "try:",
+        "    _scene.render.engine = 'BLENDER_EEVEE_NEXT'",
+        "except Exception:",
+        "    _scene.render.engine = 'BLENDER_EEVEE'",
+        "try:",
+        f"    _scene.eevee.taa_render_samples = {sample_count}",
+        "except Exception:",
+        "    pass",
+        f"_scene.render.resolution_x = {width}",
+        f"_scene.render.resolution_y = {height}",
+        "_scene.render.resolution_percentage = 100",
+        f"_scene.render.fps = {int(fps)}",
+        "_scene.frame_start = 1",
+        f"_scene.frame_end = {frames}",
+        "_pivot = bpy.data.objects.new('conduit_orbit', None)",
+        "bpy.context.collection.objects.link(_pivot)",
+        "_pivot.location = (0, 0, 0.8)",
+        "_cam = bpy.context.scene.camera",
+        "_cam.parent = _pivot",
+        "_pivot.rotation_euler = (0, 0, 0)",
+        "_pivot.keyframe_insert('rotation_euler', frame=_scene.frame_start)",
+        "_pivot.rotation_euler = (0, 0, math.radians(360))",
+        "_pivot.keyframe_insert('rotation_euler', frame=_scene.frame_end)",
+        "if _pivot.animation_data and _pivot.animation_data.action:",
+        "    try:",
+        "        for _fc in _pivot.animation_data.action.fcurves:",
+        "            for _kp in _fc.keyframe_points:",
+        "                _kp.interpolation = 'LINEAR'",
+        "    except AttributeError:",
+        "        # Blender 5.x: `Action.fcurves` olib tashlangan (layered actions).",
+        "        # Interpolyatsiya standart (BEZIER) qoladi — orbita baribir ishlaydi.",
+        "        pass",
+    ]
+    return base + "\n".join(lines) + "\n"
+
+
 def promote_blender_artifact(output_path: str, since: float, tolerance: float = 2.0) -> Optional[str]:
     """Render boshlanganidan keyin yaratilgan eng yangi faylni output_path ga o'rnatadi.
 
@@ -369,24 +449,286 @@ def promote_blender_artifact(output_path: str, since: float, tolerance: float = 
     return absolute_target
 
 
-def build_blender_headless_script(script_code: str) -> str:
-    """Agent bpy skriptiga tez va barqaror headless preview sozlamalarini qo'shadi.
+def _blender_quality_profile(quality: Optional[str] = None) -> Dict[str, Any]:
+    """Render sifati profili.
 
-    32 sample va 100% o'lcham bu mashinada bitta kub uchun ~18s olardi.
-    16 sample + denoise + 50% o'lcham ~6-7s, haqiqiy Cycles CPU render saqlanadi.
+    `preview` — EEVEE, 1280+ o'lcham, 64 sample: tez (bu mashinada ~8s) va
+    agent yozgan sahna sozlamalaridan qat'i nazar barqaror natija beradi.
+    `final` — Cycles CPU, 1920+ o'lcham: sekin, lekin foydalanuvchi aniq
+    "yuqori sifat" so'raganda ishlatiladi.
+
+    Muhim: agent skripti ichidagi `bpy.ops.render.render()` chaqiruvlari
+    bloklanadi va render faqat shu profil bilan BIR MARTA bajariladi. Ilgari
+    agent renderi + Blender CLI `--render-frame` ikki marta ishlab, qaysi fayl
+    qolishi tasodifiy edi va agent "48 sample, 1280x720" deb yolg'on hisobot
+    yozardi.
     """
-    samples = _preview_int_env("NEXUS_BLENDER_SAMPLES", 16, 1, 256)
-    scale = _preview_int_env("NEXUS_BLENDER_SCALE", 50, 10, 100)
-    return (
-        script_code
-        + "\n\n# Nexus headless preview: tez Cycles CPU render (denoise + yarim o'lcham)\n"
-        + "import bpy as _bpy\n"
-        + "_bpy.context.scene.render.engine = 'CYCLES'\n"
-        + "_bpy.context.scene.cycles.device = 'CPU'\n"
-        + f"_bpy.context.scene.cycles.samples = {samples}\n"
-        + "_bpy.context.scene.cycles.use_denoising = True\n"
-        + f"_bpy.context.scene.render.resolution_percentage = {scale}\n"
+    name = (quality or os.getenv("NEXUS_BLENDER_QUALITY") or "preview").strip().lower()
+    if name not in ("preview", "final"):
+        LOGGER.warning("Noma'lum Blender sifat profili %r, 'preview' ishlatildi", quality)
+        name = "preview"
+    if name == "final":
+        return {
+            "name": "final",
+            "engine": "CYCLES",
+            "samples": _preview_int_env("NEXUS_BLENDER_SAMPLES", 48, 8, 512),
+            "min_dimension": _preview_int_env("NEXUS_BLENDER_MIN_DIMENSION", 1920, 640, 4096),
+        }
+    return {
+        "name": "preview",
+        "engine": "BLENDER_EEVEE",
+        "samples": _preview_int_env("NEXUS_BLENDER_SAMPLES", 64, 4, 512),
+        "min_dimension": _preview_int_env("NEXUS_BLENDER_MIN_DIMENSION", 1280, 640, 4096),
+    }
+
+
+def _indent_python(code: str, prefix: str = "    ") -> str:
+    """Agent skriptini wrapper ichidagi try blokiga xavfsiz joylash."""
+    return "\n".join(
+        (prefix + line) if line.strip() else line
+        for line in code.splitlines()
     )
+
+
+def build_blender_headless_script(
+    script_code: str,
+    output_path: Optional[str] = None,
+    quality: Optional[str] = None,
+) -> str:
+    """Agent bpy skriptini yagona, barqaror headless render wrapperiga o'raydi.
+
+    Wrapper:
+    1. Skript ichidagi render chaqiruvlarini no-op qiladi (ikki marta render yo'q).
+    2. Skript tugagach (xato bo'lsa ham) sahnani profil sozlamalari bilan
+       BIR MARTA render qiladi va haqiqiy engine/sample/o'lchamni chop etadi.
+    3. Kamera yoki chiroq bo'lmasa, minimal studiya kamerasini qo'shadi —
+       bo'sh/qora render o'rniga ko'rinadigan artefakt beradi.
+    """
+    profile = _blender_quality_profile(quality)
+    target = os.path.abspath(output_path or "render_snapshot.png")
+    samples = int(profile["samples"])
+    min_dim = int(profile["min_dimension"])
+    engine = str(profile["engine"])
+    body = _indent_python(script_code)
+
+    return f'''# Nexus Blender headless wrapper (avtomatik, tahrirlanmaydi)
+import bpy as _nexus_bpy
+import json as _nexus_json
+import math as _nexus_math
+import traceback as _nexus_traceback
+import mathutils as _nexus_mathutils
+
+_NEXUS_REAL_RENDER = _nexus_bpy.ops.render.render
+
+def _nexus_noop_render(*_args, **_kwargs):
+    print("NEXUS_RENDER_DEFERRED")
+    return {{'FINISHED'}}
+
+_nexus_bpy.ops.render.render = _nexus_noop_render
+_nexus_error = None
+
+try:
+{body}
+except Exception as _nexus_exc:
+    _nexus_error = f"{{type(_nexus_exc).__name__}}: {{_nexus_exc}}"
+    _nexus_traceback.print_exc()
+finally:
+    _nexus_bpy.ops.render.render = _NEXUS_REAL_RENDER
+    _nexus_scene = _nexus_bpy.context.scene
+
+    # Agent o'lchamini saqlab, minimal sifat o'lchamiga ko'taramiz.
+    try:
+        _nexus_w = int(_nexus_scene.render.resolution_x or 0)
+        _nexus_h = int(_nexus_scene.render.resolution_y or 0)
+    except (TypeError, ValueError):
+        _nexus_w, _nexus_h = 1280, 720
+    if _nexus_w <= 0 or _nexus_h <= 0:
+        _nexus_w, _nexus_h = 1280, 720
+    _nexus_max_dim = max(_nexus_w, _nexus_h)
+    if _nexus_max_dim < {min_dim}:
+        _nexus_factor = {min_dim} / float(_nexus_max_dim)
+        _nexus_w = max(1, int(round(_nexus_w * _nexus_factor)))
+        _nexus_h = max(1, int(round(_nexus_h * _nexus_factor)))
+    _nexus_scene.render.resolution_x = _nexus_w
+    _nexus_scene.render.resolution_y = _nexus_h
+    _nexus_scene.render.resolution_percentage = 100
+
+    # Profil bo'yicha bitta aniq render sozlamasi.
+    try:
+        _nexus_scene.render.engine = {engine!r}
+    except TypeError:
+        _nexus_scene.render.engine = 'CYCLES'
+    if _nexus_scene.render.engine == 'CYCLES':
+        _nexus_scene.cycles.device = 'CPU'
+        _nexus_scene.cycles.samples = {samples}
+        _nexus_scene.cycles.use_denoising = True
+    elif hasattr(_nexus_scene, 'eevee'):
+        try:
+            _nexus_scene.eevee.taa_render_samples = {samples}
+        except (AttributeError, TypeError):
+            pass
+
+    # Kamera/light yo'q bo'lsa, minimal studiya — qora kadr bo'lmasin.
+    if _nexus_scene.camera is None:
+        try:
+            from mathutils import Vector as _NexusVector
+            _nexus_cam_data = _nexus_bpy.data.cameras.new('NexusPreviewCamera')
+            _nexus_cam = _nexus_bpy.data.objects.new('NexusPreviewCamera', _nexus_cam_data)
+            _nexus_scene.collection.objects.link(_nexus_cam)
+            _nexus_cam.location = (7.0, -7.0, 4.5)
+            _nexus_cam.rotation_euler = (_NexusVector((0, 0, 0)) - _nexus_cam.location).to_track_quat('-Z', 'Y').to_euler()
+            _nexus_cam_data.lens = 50
+            _nexus_scene.camera = _nexus_cam
+        except Exception:
+            _nexus_traceback.print_exc()
+    if not any(_o.type == 'LIGHT' for _o in _nexus_scene.objects):
+        try:
+            _nexus_lights = [
+                ('NexusKey', (5.0, -5.0, 6.0), 1200.0, 5.0),
+                ('NexusFill', (-5.0, -3.0, 3.0), 450.0, 4.0),
+                ('NexusRim', (0.0, 6.0, 4.0), 900.0, 3.0),
+            ]
+            for _name, _loc, _energy, _size in _nexus_lights:
+                _ld = _nexus_bpy.data.lights.new(_name, type='AREA')
+                _ld.energy = _energy
+                _ld.size = _size
+                _lo = _nexus_bpy.data.objects.new(_name, _ld)
+                _lo.location = _loc
+                _lo.rotation_euler = (_nexus_mathutils.Vector((0, 0, 0)) - _lo.location).to_track_quat('-Z', 'Y').to_euler()
+                _nexus_scene.collection.objects.link(_lo)
+        except Exception:
+            _nexus_traceback.print_exc()
+    if _nexus_scene.world is None:
+        try:
+            _nexus_world = _nexus_bpy.data.worlds.new('NexusWorld')
+            _nexus_world.use_nodes = True
+            _nexus_world.node_tree.nodes['Background'].inputs['Color'].default_value = (0.02, 0.02, 0.03, 1.0)
+            _nexus_scene.world = _nexus_world
+        except Exception:
+            _nexus_traceback.print_exc()
+
+    # Avtomatik kadrlash: obyekt to'liq kadrga tushishi uchun kamerani
+    # faqat kesilgan bo'lsa orqaga suramiz (agent kadrni o'zi qo'ygan bo'lsa,
+    # qulay bo'lsa tegmaymiz). Floor/plane kabi katta yordamchi obyektlar
+    # hisobga olinmaydi.
+    _nexus_framing = {{"adjusted": False}}
+    try:
+        from bpy_extras.object_utils import world_to_camera_view as _nexus_w2c
+        _nexus_mesh_diags = []
+        for _o in _nexus_scene.objects:
+            if _o.type != 'MESH':
+                continue
+            _cs = [_o.matrix_world @ _nexus_mathutils.Vector(_c) for _c in _o.bound_box]
+            _diag = max((_a - _b).length for _a in _cs for _b in _cs)
+            _nexus_mesh_diags.append((_diag, _o))
+        if _nexus_mesh_diags:
+            _sorted_diags = sorted(_d for _d, _o in _nexus_mesh_diags)
+            _median_diag = _sorted_diags[len(_sorted_diags) // 2] or 1.0
+            _excluded_words = ('floor', 'plane', 'ground', 'backdrop', 'cyclorama')
+            _keep = [
+                _o for _d, _o in _nexus_mesh_diags
+                if _d <= _median_diag * 5.0 and not any(_w in _o.name.lower() for _w in _excluded_words)
+            ]
+            if not _keep:
+                _keep = [_o for _d, _o in _nexus_mesh_diags if _d <= _median_diag * 5.0]
+            if _keep:
+                _pts = [_o.matrix_world @ _nexus_mathutils.Vector(_c) for _o in _keep for _c in _o.bound_box]
+                _bmin = _nexus_mathutils.Vector((
+                    min(_p.x for _p in _pts), min(_p.y for _p in _pts), min(_p.z for _p in _pts)))
+                _bmax = _nexus_mathutils.Vector((
+                    max(_p.x for _p in _pts), max(_p.y for _p in _pts), max(_p.z for _p in _pts)))
+                _center = (_bmin + _bmax) / 2.0
+                _radius = max((_p - _center).length for _p in _pts)
+                _needs = _nexus_scene.camera is None
+                if _nexus_scene.camera is not None:
+                    for _p in _pts:
+                        _co = _nexus_w2c(_nexus_scene, _nexus_scene.camera, _p)
+                        if _co.z <= 0 or _co.x < 0.03 or _co.x > 0.97 or _co.y < 0.03 or _co.y > 0.97:
+                            _needs = True
+                            break
+                if _needs:
+                    if _nexus_scene.camera is None:
+                        _cam_data = _nexus_bpy.data.cameras.new('NexusFramingCamera')
+                        _cam = _nexus_bpy.data.objects.new('NexusFramingCamera', _cam_data)
+                        _nexus_scene.collection.objects.link(_cam)
+                        _nexus_scene.camera = _cam
+                    _cam = _nexus_scene.camera
+                    _cam.data.lens = _cam.data.lens or 50.0
+                    _direction = _cam.location - _center
+                    if _direction.length < 1e-6:
+                        _direction = _nexus_mathutils.Vector((1.0, -1.0, 0.55))
+                    _direction.normalize()
+                    _aspect = max(1e-6, _nexus_scene.render.resolution_x / max(1, _nexus_scene.render.resolution_y))
+                    _fov_x = float(_cam.data.angle)
+                    _fov_y = 2.0 * _nexus_math.atan(_nexus_math.tan(_fov_x / 2.0) / _aspect)
+                    # Bounding-sphere emas, kamera o'qlari bo'yicha aniq extents:
+                    # aks holda uzun mashina kub kabi o'lchanib, kadrda juda kichik qoladi.
+                    _forward = (_center - _cam.location)
+                    if _forward.length < 1e-6:
+                        _forward = _nexus_mathutils.Vector((-1.0, 1.0, -0.55))
+                    _forward.normalize()
+                    _right = _forward.cross(_nexus_mathutils.Vector((0.0, 0.0, 1.0)))
+                    if _right.length < 1e-6:
+                        _right = _nexus_mathutils.Vector((1.0, 0.0, 0.0))
+                    _right.normalize()
+                    _up = _right.cross(_forward).normalized()
+                    _half_right = max(abs((_p - _center).dot(_right)) for _p in _pts)
+                    _half_up = max(abs((_p - _center).dot(_up)) for _p in _pts)
+                    _half_depth = max(abs((_p - _center).dot(_forward)) for _p in _pts)
+                    _distance = max(
+                        _half_right / max(0.05, _nexus_math.tan(_fov_x / 2.0)),
+                        _half_up / max(0.05, _nexus_math.tan(_fov_y / 2.0)),
+                    ) * 1.15 + _half_depth
+                    _cam.location = _center + _direction * _distance
+                    _cam.rotation_euler = (_center - _cam.location).to_track_quat('-Z', 'Y').to_euler()
+                    _nexus_scene.camera = _cam
+                    _nexus_framing = {{
+                        "adjusted": True,
+                        "radius": round(_radius, 3),
+                        "camera_distance": round(_distance, 3),
+                    }}
+    except Exception:
+        _nexus_traceback.print_exc()
+
+    _nexus_scene.render.image_settings.file_format = 'PNG'
+    _nexus_scene.render.filepath = {target!r}
+    _nexus_render_ok = False
+    _nexus_render_fallback = None
+    try:
+        _nexus_bpy.ops.render.render(write_still=True)
+        _nexus_render_ok = True
+    except Exception as _nexus_render_exc:
+        # EEVEE headless ba'zi GPU'siz muhitlarda yiqiladi — Cycles CPU bilan
+        # bir marta qayta urinamiz (natija baribir bo'sh bo'lmasin).
+        _nexus_traceback.print_exc()
+        if _nexus_scene.render.engine != 'CYCLES':
+            try:
+                _nexus_scene.render.engine = 'CYCLES'
+                _nexus_scene.cycles.device = 'CPU'
+                _nexus_scene.cycles.samples = min(32, {samples})
+                _nexus_scene.cycles.use_denoising = True
+                _nexus_bpy.ops.render.render(write_still=True)
+                _nexus_render_ok = True
+                _nexus_render_fallback = 'cycles'
+            except Exception as _nexus_retry_exc:
+                _nexus_error = _nexus_error or f"render: {{_nexus_render_exc}}; retry: {{_nexus_retry_exc}}"
+                _nexus_traceback.print_exc()
+        else:
+            _nexus_error = _nexus_error or f"render: {{_nexus_render_exc}}"
+
+    print("NEXUS_RENDER_META " + _nexus_json.dumps({{
+        "quality": {profile['name']!r},
+        "engine": _nexus_scene.render.engine,
+        "samples": {samples},
+        "width": int(_nexus_scene.render.resolution_x),
+        "height": int(_nexus_scene.render.resolution_y),
+        "output": {target!r},
+        "render_ok": _nexus_render_ok,
+        "fallback": _nexus_render_fallback,
+        "script_error": _nexus_error,
+        "framing": _nexus_framing,
+    }}))
+'''
 
 SUPPORTED_FORMATS: Dict[str, List[str]] = {
     "blender": [".blend", ".obj", ".fbx", ".gltf", ".glb", ".stl", ".png", ".jpg"],
@@ -639,40 +981,129 @@ def render_fallback_3d_scene(
     img.save(output_png, "PNG")
     return output_png
 
+def validate_render_image(path: str) -> Dict[str, Any]:
+    """Render artefaktini tekshiradi: bo'sh, qora yoki juda kichik kadr PASS bo'lmaydi."""
+    issues: List[str] = []
+    info: Dict[str, Any] = {"valid": False, "issues": issues}
+    if not path or not os.path.isfile(path):
+        issues.append("Render fayli topilmadi.")
+        return info
+    size = os.path.getsize(path)
+    info["file_size"] = size
+    if size < 10_000:
+        issues.append(f"Render fayli juda kichik ({size} bayt).")
+    try:
+        with Image.open(path) as img:
+            img.load()
+            width, height = img.size
+            info["width"], info["height"] = width, height
+            if width < 640 or height < 360:
+                issues.append(f"Render o'lchami juda kichik: {width}x{height} (kamida 640x360).")
+            rgb = img.convert("RGB")
+            gray = rgb.convert("L")
+            stat = ImageStat.Stat(gray)
+            stddev = float(stat.stddev[0])
+            mean = float(stat.mean[0])
+            info["stddev"], info["mean"] = round(stddev, 2), round(mean, 2)
+            if stddev < 2.0:
+                issues.append(f"Render deyarli bir xil rangda (stddev={stddev:.2f}) — bo'sh kadr.")
+            if mean < 1.0 or mean > 254.0:
+                issues.append(f"Render qora yoki oq (mean={mean:.2f}).")
+            colors = rgb.getcolors(maxcolors=200_000)
+            color_count = len(colors) if colors else 200_000
+            info["colors"] = color_count
+            if color_count < 32:
+                issues.append(f"Render juda kam rangga ega ({color_count}) — sodda/bo'sh kadr.")
+    except Exception as exc:
+        issues.append(f"Render o'qilmadi: {type(exc).__name__}: {exc}")
+    info["valid"] = not issues
+    return info
+
+
+def inspect_model_file(path: str) -> Dict[str, Any]:
+    """GLB/GLTF model fayli haqida asosiy ma'lumot (poligon, material)."""
+    info: Dict[str, Any] = {"path": path, "size": os.path.getsize(path)}
+    ext = os.path.splitext(path)[1].lower()
+    if ext in (".glb", ".gltf"):
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read(1024 * 1024)
+            if data[:4] == b"glTF":
+                json_len = struct.unpack("<I", data[12:16])[0]
+                doc = json.loads(data[20:20 + json_len])
+            else:
+                doc = json.loads(data.decode("utf-8", errors="replace"))
+            triangles = 0
+            vertices = 0
+            for mesh in doc.get("meshes", []):
+                for prim in mesh.get("primitives", []):
+                    indices = prim.get("indices")
+                    if isinstance(indices, int) and indices < len(doc.get("accessors", [])):
+                        triangles += int(doc["accessors"][indices].get("count", 0)) // 3
+                    pos = (prim.get("attributes") or {}).get("POSITION")
+                    if isinstance(pos, int) and pos < len(doc.get("accessors", [])):
+                        vertices += int(doc["accessors"][pos].get("count", 0))
+            info["meshes"] = len(doc.get("meshes", []))
+            info["triangles"] = triangles
+            info["vertices"] = vertices
+            info["materials"] = len(doc.get("materials", []))
+        except Exception as exc:
+            info["error"] = f"{type(exc).__name__}: {exc}"
+    return info
+
+
+def _fresh_model_artifacts(workspace: str, since: float) -> List[Dict[str, Any]]:
+    """Shu vazifa davomida yaratilgan 3D model fayllarini yig'adi."""
+    artifacts: List[Dict[str, Any]] = []
+    for path in glob.glob(os.path.join(workspace, "*")):
+        if not os.path.isfile(path):
+            continue
+        if os.path.splitext(path)[1].lower() not in {".glb", ".gltf", ".fbx", ".obj", ".stl", ".blend"}:
+            continue
+        try:
+            if os.path.getmtime(path) < since - 2.0:
+                continue
+            artifacts.append(inspect_model_file(path))
+        except OSError:
+            continue
+    return sorted(artifacts, key=lambda item: item.get("size", 0), reverse=True)
+
+
 def execute_blender_headless(
     script_code: str,
     model_name: str = "3d_scene",
     output_filename: str = "render_snapshot.png",
-    agent_id: str = "sculptor"
+    agent_id: str = "sculptor",
+    quality: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Sculptor subagenti uchun Blender headless ijro adapteri.
     Agar Blender o'rnatilgan bo'lsa, haqiqiy `blender -b -P <script>` chaqiriladi.
-    Aks holda, fallback 3D simulation renderer orqali sifatli artefakt olinadi.
+    Render faqat bir marta, tanlangan sifat profili bilan bajariladi.
+    Aks holda, fallback 3D simulation renderer orqali artefakt olinadi.
     """
     ws_sculptor = os.path.join(WORKSPACES_ROOT, agent_id)
     os.makedirs(ws_sculptor, exist_ok=True)
 
+    profile = _blender_quality_profile(quality)
     script_path = os.path.join(ws_sculptor, "generate_model.py")
     output_render_path = os.path.join(ws_sculptor, output_filename)
 
-    # Headless preview: EEVEE/Workbench bu tizimda WGL xatosi bilan yiqiladi.
-    # Cycles CPU + denoise + yarim o'lcham — haqiqiy render, lekin ~3x tez.
-    headless_script = build_blender_headless_script(script_code)
+    headless_script = build_blender_headless_script(script_code, output_render_path, profile["name"])
     with open(script_path, "w", encoding="utf-8") as f:
         f.write(headless_script)
 
     blender_exe = find_app_executable("blender")
     start_t = time.time()
+    render_meta: Dict[str, Any] = {"quality": profile["name"], "engine": profile["engine"], "samples": profile["samples"]}
 
     if blender_exe and os.path.exists(blender_exe):
         try:
             cmd = [
                 blender_exe,
                 "--background",
+                "--python-exit-code", "1",
                 "--python", script_path,
-                "--render-output", output_render_path,
-                "--render-frame", "1"
             ]
             proc = subprocess.run(
                 cmd,
@@ -681,22 +1112,35 @@ def execute_blender_headless(
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=120
+                timeout=360 if profile["name"] == "final" else 240,
             )
             dur = round(time.time() - start_t, 2)
             is_success = proc.returncode == 0
             out_log = proc.stdout
+            meta_match = re.search(r"NEXUS_RENDER_META (\{[^\n]*\})", proc.stdout)
+            if meta_match:
+                try:
+                    render_meta.update(json.loads(meta_match.group(1)))
+                except json.JSONDecodeError as exc:
+                    LOGGER.warning("Render meta o'qilmadi: %s", exc)
+            if render_meta.get("script_error"):
+                is_success = False
+                out_log += f"\nSkript xatosi: {render_meta['script_error']}"
+            if not render_meta.get("render_ok", False):
+                is_success = False
+                out_log += "\nBlender render bajarilmadi."
         except Exception as e:
             is_success = False
             out_log = str(e)
             dur = round(time.time() - start_t, 2)
     else:
-        # Fallback simulation renderer
+        # Fallback simulation renderer (Blender o'rnatilmagan muhitlar uchun).
         shape = "sphere" if "sphere" in script_code.lower() else "cube"
         render_fallback_3d_scene(model_name, output_render_path, shape_type=shape)
         is_success = True
         dur = round(time.time() - start_t, 2)
         out_log = f"Conduit 3D Headless Renderer: '{model_name}' geometriyasi muvaffaqiyatli render qilindi ({output_render_path})."
+        render_meta.update({"engine": "simulation", "render_ok": True})
 
     # Faqat shu render uchun yaratilgan artefaktni qabul qilamiz.
     # Eski render_snapshot.png yangi deb ko'rsatilmaydi.
@@ -706,6 +1150,18 @@ def execute_blender_headless(
             is_success = False
             out_log += "\nYangi render artefakti topilmadi; eski fayl ishlatilmadi."
         LOGGER.error("Blender yangi artefakt yaratmadi: %s", output_render_path)
+
+    validation: Dict[str, Any] = {"valid": False, "issues": ["Render artefakti yo'q."]}
+    if artifact:
+        validation = validate_render_image(artifact)
+        if not validation.get("valid") and is_success:
+            is_success = False
+            out_log += "\nSifat tekshiruvi FAIL: " + "; ".join(validation.get("issues", []))
+        if validation.get("width"):
+            render_meta["width"] = validation["width"]
+            render_meta["height"] = validation["height"]
+
+    model_artifacts = _fresh_model_artifacts(ws_sculptor, start_t)
 
     # Copy output to static/screenshots for preview
     preview_url = None
@@ -717,7 +1173,7 @@ def execute_blender_headless(
         shutil.copyfile(artifact, latest_dest)
         preview_url = f"/static/screenshots/blender_{output_filename}"
 
-    return {
+    result = {
         "success": is_success,
         "tool": "blender_headless_exec",
         "model_name": model_name,
@@ -725,8 +1181,23 @@ def execute_blender_headless(
         "web_preview_url": preview_url,
         "execution_time_seconds": dur,
         "artifact_fresh": bool(artifact),
-        "log": out_log[:300]
+        "quality": profile["name"],
+        "render": render_meta,
+        "validation": validation,
+        "model_artifacts": model_artifacts,
+        "log": out_log[-2000:],
     }
+    if not is_success:
+        # Chaqiruvchilar `error` maydonini o'qiydi; avval u faqat xato
+        # holatlarida qoldirilardi va UI/agent "xato: None" ko'rardi.
+        reason = (
+            render_meta.get("script_error")
+            or "; ".join(validation.get("issues") or [])
+            or (out_log.strip().splitlines()[-1] if out_log.strip() else "")
+            or "Blender render muvaffaqiyatsiz (sabab aniqlanmadi)"
+        )
+        result["error"] = str(reason)[:500]
+    return result
 
 
 # Haqiqiy video render uchun skript oxiriga qo'shiladigan standart render tsikli.

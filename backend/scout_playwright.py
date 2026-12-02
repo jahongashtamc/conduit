@@ -51,16 +51,47 @@ POPUP_DISMISS_SELECTORS = [
     "[data-action='close']",
 ]
 
-CAPTCHA_LOGIN_INDICATORS = [
+# Faqat HAQIQIY CAPTCHA vidjetlari. Ilgari ro'yxatda yalang'och "recaptcha" va
+# CSS selektorlari bor edi: sahifada "Log in" havolasi yoki recaptcha skripti
+# eslatilsa ham scout BLOCKED bo'lardi (6 ta noto'g'ri bloklanish o'lchandi).
+CAPTCHA_WIDGET_MARKERS = (
     "g-recaptcha",
     "cf-turnstile",
     "hcaptcha",
     "arkose",
-    "recaptcha",
-    "input[type='password']",
-    "form[action*='login']",
-    "form[action*='signin']",
-]
+    "recaptcha/api.js",
+    "google.com/recaptcha",
+)
+
+PASSWORD_FIELD_JS = "() => !!document.querySelector(\"input[type='password']:not([type='hidden'])\")"
+CAPTCHA_WIDGET_JS = (
+    "() => !!document.querySelector('.g-recaptcha,#h-captcha,.cf-turnstile,"
+    "iframe[src*=\"recaptcha\"],iframe[src*=\"hcaptcha\"]')"
+)
+
+
+def detect_access_wall(html: str, has_password_field: bool = False,
+                       has_captcha_widget: bool = False) -> Optional[str]:
+    """Sahifada CAPTCHA yoki login devori borligini aniqlaydi.
+
+    Sof funksiya — DOM holati tashqaridan beriladi, shuning uchun testlanadi.
+    Qaytaradi: sabab matni yoki None (sahifa ochiq).
+    """
+    low = (html or "").lower()
+    for marker in CAPTCHA_WIDGET_MARKERS:
+        if marker in low:
+            return (
+                f"BLOCKED: 'Odam kerak' - sahifada CAPTCHA aniqlandi ({marker}). "
+                "Xavfsizlik qoidasi: CAPTCHA yechilmaydi."
+            )
+    if has_captcha_widget:
+        return "BLOCKED: 'Odam kerak' - sahifada CAPTCHA vidjeti topildi."
+    if has_password_field:
+        return (
+            "BLOCKED: 'Odam kerak' - sahifada parol maydoni bor (login talab qilinadi). "
+            "Xavfsizlik qoidasi: parollar so'ralmaydi va saqlanmaydi."
+        )
+    return None
 
 class ResumableDownloader:
     """
@@ -256,11 +287,17 @@ class ScoutBrowserEngine:
         if not self.active_page:
             return None
         html = await self.active_page.content()
-        html_lower = html.lower()
-        for ind in CAPTCHA_LOGIN_INDICATORS:
-            if ind in html_lower:
-                return f"BLOCKED: 'Odam kerak' - Sahifada autentifikatsiya yoki CAPTCHA aniqlandi ({ind}). Xavfsizlik qoidasi: parollar so'ralmaydi va saqlanmaydi."
-        return None
+        has_password = False
+        has_widget = False
+        try:
+            has_password = bool(await self.active_page.evaluate(PASSWORD_FIELD_JS))
+        except Exception as exc:
+            LOGGER.debug("Parol maydoni tekshirilmadi: %s: %s", type(exc).__name__, exc)
+        try:
+            has_widget = bool(await self.active_page.evaluate(CAPTCHA_WIDGET_JS))
+        except Exception as exc:
+            LOGGER.debug("CAPTCHA vidjeti tekshirilmadi: %s: %s", type(exc).__name__, exc)
+        return detect_access_wall(html, has_password, has_widget)
 
     async def navigate(self, url: str, max_retries: int = 2) -> Dict[str, Any]:
         """
@@ -279,12 +316,26 @@ class ScoutBrowserEngine:
                 # CAPTCHA tekshiruvi
                 blocked_reason = await self.check_captcha_or_login()
                 if blocked_reason:
+                    # Bloklangan sahifadan ham foydali ma'lumot qaytaramiz:
+                    # sarlavha va ko'rinadigan matn — dalil sifatida ishlatiladi.
+                    partial_title = ""
+                    partial_text = ""
+                    try:
+                        partial_title = (await self.active_page.title())[:120]
+                    except Exception as exc:
+                        LOGGER.debug("Sarlavha olinmadi: %s", exc)
+                    try:
+                        partial_text = (await self.active_page.inner_text("body"))[:800]
+                    except Exception as exc:
+                        LOGGER.debug("Sahifa matni olinmadi: %s", exc)
                     return {
                         "success": False,
                         "blocked": True,
                         "status": "BLOCKED",
                         "reason": blocked_reason,
-                        "url": url
+                        "url": url,
+                        "title": partial_title,
+                        "text": partial_text,
                     }
 
                 title = await self.active_page.title()

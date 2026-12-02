@@ -7,6 +7,7 @@ Tuzatishsiz bu testlar yiqiladi.
 from __future__ import annotations
 
 import wave
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -64,3 +65,27 @@ def test_convert_rejects_silent_source(tmp_path):
 
 def test_safe_path_accepts_inside_root(tmp_path):
     assert safe_path("sub/out.wav", root=tmp_path) == tmp_path / "sub" / "out.wav"
+
+
+def test_default_allowed_root_covers_package_output():
+    """Loyiha uy papkasidan tashqarida (masalan, E: disk) o'rnatilganda ham
+    standart `voice/output` ruxsat etilgan chegara ichida bo'lishi shart.
+
+    Haqiqiy holat (2026-12-01): `python -m voice speak ...` ->
+    "Yo'l ruxsat etilgan papkadan tashqarida: E:\\...\\voice\\output\\*.wav".
+    Sabab: standart chegara faqat `Path.home()` edi.
+    """
+    engine = VoiceEngine()
+    probe = engine.output_dir / "probe.wav"
+    assert safe_path(probe, engine.allowed_root) == probe.resolve()
+    # Uy papkasi ham avvalgidek ruxsat etilgan bo'lib qoladi (regressiya yo'q).
+    home_probe = Path.home() / "nexus-voice-probe.wav"
+    assert safe_path(home_probe, engine.allowed_root) == home_probe.resolve()
+
+
+def test_default_boundary_still_blocks_outside():
+    """Union chegarasi kengaygani bilan begona papka bloklanishi kerak."""
+    engine = VoiceEngine()
+    outside = Path(Path.home().anchor) / "nexus-voice-outside.wav"
+    with pytest.raises(VoiceAudioError, match="tashqarida"):
+        safe_path(outside, engine.allowed_root)

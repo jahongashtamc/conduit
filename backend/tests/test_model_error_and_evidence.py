@@ -115,3 +115,44 @@ def test_engine_explicit_models_and_fallback():
     for key, meta in engines.items():
         if meta.get("model") and meta.get("fallback_model"):
             assert meta["model"] != meta["fallback_model"], f"{key}: fallback asosiy modeldan farq qilishi kerak"
+
+
+def test_agy_invalid_model_phrase_detected():
+    """agy 1.5.x katalog yangilanganda chiqadigan aniq matn aniqlanishi shart.
+
+    Haqiqiy holat (2026-12-01): `agy --model "Gemini 3.8 Flash (Medium)"` exit 1
+    qaytardi, `check_model_error` matnni tanimadi, zaxira modelga o'tish umuman
+    ishga tushmadi va vazifa "CLI xato kodi 1" bilan BLOCKED bo'ldi.
+    """
+    out = (
+        'agy : error: invalid model selection (--model "Gemini 3.8 Flash (Medium)" '
+        '--effort ""): model Gemini 3.8 Flash (Medium) is not recognized as a known '
+        "model or custom model in settings"
+    )
+    err = cli_runner.check_model_error(out)
+    assert err is not None
+    assert cli_runner.is_unknown_model_error(err)
+
+
+def test_parse_and_pick_discovered_model():
+    """`agy models` chiqishidan amaldagi model tanlanadi (effort saqlanadi)."""
+    sample = (
+        "gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n"
+        "gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)\n"
+        "gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\n"
+        "gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n"
+    )
+    models = cli_runner.parse_models_output(sample)
+    assert len(models) == 4
+    assert cli_runner.pick_discovered_model(models, "Gemini 3.8 Flash (Medium)") == "gemini-4-hydrogen-medium"
+    assert cli_runner.pick_discovered_model(models, "Gemini 3.8 Flash (Low)") == "gemini-4-hydrogen-low"
+    assert cli_runner.pick_discovered_model([], "istalgan") == ""
+
+
+def test_agy_entry_has_models_command():
+    """agy yozuvida model katalogini olish buyrug'i bo'lishi kerak — config
+    eskirganda avtomatik o'tish shu orqali ishlaydi."""
+    engines = cli_runner.load_engine_config().get("engines", {})
+    agy = engines.get("agy", {})
+    assert agy.get("models_command"), "agy uchun models_command yo'q"
+

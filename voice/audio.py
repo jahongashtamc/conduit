@@ -19,26 +19,37 @@ class VoiceAudioError(ValueError):
     """Audio fayli yoki DSP parametri noto'g'ri."""
 
 
-def safe_path(path: str | Path, root: str | Path | None = None,
+def safe_path(path: str | Path, root: str | Path | Iterable[str | Path] | None = None,
               *, must_exist: bool = False) -> Path:
-    """Fayl yo'lini ruxsat etilgan ildiz bilan cheklaydi.
+    """Fayl yo'lini ruxsat etilgan ildiz(lar) bilan cheklaydi.
 
     Sub-agentlardan keladigan namuna/chiqish yo'li tashqi faylni o'qish yoki
     tizim fayli ustiga yozish uchun ishlatilmasligi kerak. Symlink ham rad
     etiladi (commonpath faqat matnni tekshiradi, symlink uni aylanib o'tadi).
+
+    `root` bitta yo'l yoki bir nechta ruxsat etilgan ildiz bo'lishi mumkin:
+    loyiha uy papkasidan tashqarida (masalan, D:/E: diskda) o'rnatilganda
+    chiqish papkasi ham ruxsat etilgan chegaraga kirishi kerak.
     """
-    base = Path(root or Path.home()).resolve()
+    if root is None:
+        bases = [Path.home().resolve()]
+    elif isinstance(root, (str, Path)):
+        bases = [Path(root).resolve()]
+    else:
+        bases = [Path(item).resolve() for item in root]
     raw = Path(path).expanduser()
-    candidate = (raw if raw.is_absolute() else base / raw).resolve()
+    candidate = (raw if raw.is_absolute() else bases[0] / raw).resolve()
     if candidate.is_symlink() or raw.is_symlink():
         raise VoiceAudioError(f"Symlink yo'l taqiqlangan: {raw}")
-    try:
-        candidate.relative_to(base)
-    except ValueError as exc:
-        raise VoiceAudioError(f"Yo'l ruxsat etilgan papkadan tashqarida: {raw}") from exc
-    if must_exist and not candidate.is_file():
-        raise VoiceAudioError(f"Fayl topilmadi: {candidate}")
-    return candidate
+    for base in bases:
+        try:
+            candidate.relative_to(base)
+        except ValueError:
+            continue
+        if must_exist and not candidate.is_file():
+            raise VoiceAudioError(f"Fayl topilmadi: {candidate}")
+        return candidate
+    raise VoiceAudioError(f"Yo'l ruxsat etilgan papkadan tashqarida: {raw}")
 
 
 def audio_energy(samples: np.ndarray) -> tuple[float, float]:
@@ -49,7 +60,7 @@ def audio_energy(samples: np.ndarray) -> tuple[float, float]:
     return float(np.sqrt(np.mean(x * x))), float(np.max(np.abs(x)))
 
 
-def read_wav(path: str | Path, *, root: str | Path | None = None) -> tuple[np.ndarray, int]:
+def read_wav(path: str | Path, *, root: str | Path | Iterable[str | Path] | None = None) -> tuple[np.ndarray, int]:
     """WAV faylini mono float32 [-1, 1] massiv va namuna chastotasi sifatida o'qiydi.
 
     Jim (RMS < 1e-4) fayl rad etiladi — aks holda soxta 'muvaffaqiyatli'
@@ -105,7 +116,7 @@ def wav_bytes(samples: np.ndarray, sample_rate: int) -> bytes:
 
 
 def write_wav(path: str | Path, samples: np.ndarray, sample_rate: int,
-              *, root: str | Path | None = None) -> Path:
+              *, root: str | Path | Iterable[str | Path] | None = None) -> Path:
     """float32 signaldan 16-bit PCM WAV yozadi."""
     p = safe_path(path, root)
     rms, _peak = audio_energy(samples)

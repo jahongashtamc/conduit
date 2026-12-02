@@ -48,3 +48,19 @@ class PipelineTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PipelineUpdateGuardTest(unittest.TestCase):
+    def test_update_rejects_unknown_column(self):
+        pipe = pipeline.create_pipeline([{"agent": "scout", "prompt": "a"}])
+        with self.assertRaises(ValueError):
+            pipeline._update(pipe["pipeline_id"], evil_column="x")
+        # Ustun nomi orqali injection urinishi ham rad etiladi.
+        with self.assertRaises(ValueError):
+            pipeline._update(pipe["pipeline_id"], **{"status = 'x'; --": 1})
+
+    def test_update_accepts_known_columns(self):
+        pipe = pipeline.create_pipeline([{"agent": "scout", "prompt": "a"}])
+        pipeline._update(pipe["pipeline_id"], status="completed", task_ids="[]")
+        got = pipeline.get_pipeline(pipe["pipeline_id"])
+        self.assertEqual(got["status"], "completed")

@@ -143,3 +143,42 @@ Mutation tekshiruvi (buzilsa test yiqiladi):
 - `clones/rea` — tashqi klon, tekshirilmadi (loyihaning kodi emas).
 - Mikrofon: tizimda qurilma yo'q — `voice_clone` mikrofon yo'li tekshirilmadi.
 - `npm audit` zaifliklari (avvalgi hisobotda 2 ta, major upgrade talab qiladi).
+
+## 10. 2026-12-01 — toza o'rnatish (E:\Conduit_new) to'liq tekshiruvi
+
+| Tekshiruv | Haqiqiy natija |
+|---|---|
+| Backend pytest (modul bo'yicha, 46 modul) | 46/46 yashil, 225.5s |
+| Voice pytest | 68 passed (ONNX modellari yuklangach skip yo'q) |
+| Frontend `npm run lint` | exit 0 (faqat 1 ta react-hooks ogohlantirishi) |
+| Frontend `npx tsc --noEmit` | exit 0 |
+| Frontend `npm run build` | muvaffaqiyatli |
+| `conduit.py doctor` | 0 FAIL; 8 ixtiyoriy CLI WARN; tokenlar yo'q |
+| `demo scout` (real agy) | PASS 65s, screenshot 1280x801, 37,033 B |
+| `voice doctor` | `can_synthesize_uz=true`, `can_synthesize_ru_en=true`, mikrofon 0 |
+| `python -m voice speak` | success, 16 kHz WAV 1.764 s, 56,492 B, `uz_female_mms` |
+
+Topilgan xatolar: (1) agy model nomi eskirgani sababli `demo scout` BLOCKED;
+(2) `voice speak` ruxsat chegarasi loyiha E: diskda bo'lganda chiqishni rad
+etgan. Ikkalasining ildiz sababi, tuzatishi va dalili `DEBUG.md`
+(2026-12-01, ikkita yozuv) da. ONNX modellari yuklandi (2 ta, sha256 mos).
+Qolgan cheklovlar: mikrofon qurilmasi yo'q, ixtiyoriy CLI'lar va
+Notion/Slack/GitHub tokenlari sozlanmagan (foydalanuvchi muhiti).
+
+## 11. 2026-12-01 — 3D render sifati/tezligi tuzatilgandan keyin
+
+| Tekshiruv | Haqiqiy natija |
+|---|---|
+| `pytest tests/test_faza4_adapters_and_sculptor.py` | 16 passed, 25.4s |
+| Backend pytest (46 modul) | 46/46 yashil, 260.3s |
+| Tool benchmark (1920x1080, EEVEE) | success, 9.77s, validation valid, 2.1 MB PNG |
+| `task_30ce4b20` (aniq mashina vazifasi) | PASS 92.05s, 1920x1080, GLB 130,860 B |
+| `task_9bfebc25` ("3d model yarat") | PASS 84.47s, 1920x1080, GLB 58,232 B |
+| `step_durations_json` | `{"doer": 91.84}` — haqiqiy vaqt yoziladi |
+| Avvalgi holat (solishtirish) | 177.28s, 640x360, 16 sample; agent yolg'on "48/1280" |
+| Byudjet | 1,000,000 token limit, sarflangan 186,418 dan keyin ham OK |
+
+Qolgan cheklov: procedural modellashtirish hali ham LLM tomonidan yozilgan
+primitivlar bilan cheklangan (reference rasm/asset kutubxonasi yo'q), shuning
+uchun murakkab buyumlarda "o'yinchoq" ko'rinishi saqlanadi. `final` profili
+(Cycles, 1920+) mavjud, lekin sekin; standart `preview` EEVEE.

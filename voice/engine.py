@@ -73,14 +73,20 @@ class VoiceEngine:
     """Barcha ovoz operatsiyalari uchun yagona kirish nuqtasi."""
 
     def __init__(self, output_dir: str | Path | None = None,
-                 allowed_root: str | Path | None = None) -> None:
+                 allowed_root: str | Path | Iterable[str | Path] | None = None) -> None:
         self.output_dir = Path(output_dir) if output_dir else PACKAGE_DIR / "output"
         # `allowed_root` — `safe_path` chegarasi (ixtiyoriy). Standart holatda
-        # uy papkasi (avvalgi xatti-harakat). Testlar `tmp_path` beradi, chunki
-        # pytest vaqtinchalik papkasi (`/tmp/...`) uy papkasidan tashqarida va
-        # `safe_path` uni to'g'ri rad etadi — bu xavfsizlik chegarasi, nuqson
-        # emas. O'lchangan: CI run 46019392258 da 3 test shu sababdan yiqilgan.
-        self.allowed_root = Path(allowed_root) if allowed_root is not None else Path.home()
+        # uy papkasi VA paket papkasi (loyiha). Ikkinchisi shart: loyiha uy
+        # papkasidan tashqarida (masalan, E:/D: diskda) o'rnatilganda standart
+        # `voice/output` shu chegara ichida bo'lishi kerak, aks holda
+        # `python -m voice speak` "ruxsat etilgan papkadan tashqarida" beradi.
+        # Testlar `tmp_path` beradi, chunki pytest vaqtinchalik papkasi bu
+        # ikkalasidan tashqarida va `safe_path` uni to'g'ri rad etadi — bu
+        # xavfsizlik chegarasi, nuqson emas (CI run 46019392258).
+        if allowed_root is None:
+            self.allowed_root: str | Path | Iterable[str | Path] = (Path.home(), PACKAGE_DIR)
+        else:
+            self.allowed_root = allowed_root
         self._onnx: dict[str, OnnxTTS] = {
             "male": OnnxTTS("uz_male_mms"),
             "female": OnnxTTS("uz_female_mms"),

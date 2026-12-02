@@ -44,14 +44,16 @@ TOOL_SPECS = (
     ("run_process", ("run_process",), "command", "Tizim jarayonini ishga tushiradi."),
     ("get_logs", ("get_logs",), "[target]", "Jarayon loglarini qaytaradi."),
     ("check_goal", ("check_goal",), "goal evidence_json", "Maqad dalil asosida tekshiradi (eski dalil rad etiladi)."),
-    ("blender_headless_exec", ("blender_headless_exec", "blender", "sculpt"), "bpy_code [model]", "Blender headless 3D model/render yaratadi."),
+    ("blender_headless_exec", ("blender_headless_exec", "blender", "sculpt"), "bpy_code [model] [preview|final]", "Blender headless 3D model/render yaratadi (bitta render, sifat profili bilan)."),
     ("blender_video", ("blender_video", "blender_anim"), "script.py [out.mp4] [fps]", "Haqiqiy Blender animatsiya videosini render qiladi."),
+    ("blender_anim_scene", ("blender_anim_scene", "anim_scene"), "goal [seconds] [out.mp4] [fps]", "Vazifa matnidan 3D animatsiya MP4 (kamera orbitasi) render qiladi — bpy skript yozish shart emas."),
     ("runscript", ("runscript", "run_script"), "subagent script.py code", "Izolyatsiyalangan workspace'da skript bajaradi."),
     ("figma_sync", ("figma_sync", "figma"), "[file_key] [requirement]", "Figma REST API'dan haqiqiy fayl ma'lumotlarini oladi."),
     ("gen_image", ("gen_image", "genimage", "paint"), "prompt [w] [h] [out]", "Haqiqiy PNG rasm yaratadi."),
-    ("video_render", ("video_render", "video"), "spec_with_clip_paths [seconds] [audio_path]", "Haqiqiy kirish kliplaridan MP4 montaj qiladi."),
+    ("video_render", ("video_render", "video"), "spec_with_clip_paths [seconds] [audio_path] [--transition nom] [--music fayl]", "Haqiqiy kirish kliplaridan MP4 montaj qiladi (xfade o'tishlar, musiqa/ducking bilan)."),
     ("anim_render", ("anim_render", "animate"), "keyframes_json [seconds]", "Haqiqiy GIF animatsiya yaratadi."),
     ("notion_api", ("notion_api", "notion"), "action", "Notion API (token bo'lmasa xato qaytaradi)."),
+    ("security_scan", ("security_scan", "secscan"), "path [max_files]", "Loyiha kodini statik xavfsizlik qoidalari bilan tekshiradi (fayl:qator bilan topilmalar)."),
     ("slack_api", ("slack_api", "slack"), "action channel text", "Slack API (token bo'lmasa xato qaytaradi)."),
     ("voice_speak", ("voice_speak", "speak", "tts"), "text [category] [language] [out.wav]", "Lokal ovoz bilan matnni WAV ga aylantiradi."),
     ("voice_clone", ("voice_clone", "clone_voice"), "text reference.wav [category] [out.wav]", "Namuna ovoz uslubini matnga o'tkazadi."),
@@ -835,6 +837,46 @@ def tool_check_goal(goal_text: str, evidence_json_str: str = "{}") -> dict:
             "evidence_summary": f"{len(missing_files)} ta dalil fayli diskda topilmadi."
         }
 
+    # 3D artefaktlari uchun qo'shimcha sifat tekshiruvi: render bo'sh/qora
+    # bo'lsa yoki model fayli yo'q/bo'sh bo'lsa PASS berilmaydi.
+    if isinstance(evidence, dict):
+        render_path = evidence.get("render") or evidence.get("blender_render")
+        if isinstance(render_path, str) and render_path.strip() and not render_path.startswith(("http://", "https://")):
+            if not os.path.isfile(render_path):
+                return {
+                    "success": True, "tool": "check_goal", "verdict": "FAIL", "goal": goal_text,
+                    "issues": [f"Render fayli topilmadi: {render_path}"],
+                    "checks": ["3D render dalili diskda mavjud emas."],
+                    "evidence_summary": "Render fayli topilmadi.",
+                }
+            import app_adapter as _app_adapter
+            render_check = _app_adapter.validate_render_image(render_path)
+            if not render_check.get("valid"):
+                return {
+                    "success": True, "tool": "check_goal", "verdict": "FAIL", "goal": goal_text,
+                    "issues": list(render_check.get("issues") or []),
+                    "checks": ["3D render sifat tekshiruvidan o'tmadi."],
+                    "evidence_summary": "Render bo'sh, qora yoki juda kichik.",
+                }
+        model_path = evidence.get("model") or evidence.get("glb")
+        if isinstance(model_path, str) and model_path.strip():
+            if not os.path.isfile(model_path) or os.path.getsize(model_path) < 1024:
+                return {
+                    "success": True, "tool": "check_goal", "verdict": "FAIL", "goal": goal_text,
+                    "issues": [f"Model fayli topilmadi yoki bo'sh: {model_path}"],
+                    "checks": ["3D model dalili haqiqiy fayl bo'lishi shart."],
+                    "evidence_summary": "Model fayli yo'q.",
+                }
+            import app_adapter as _app_adapter
+            model_info = _app_adapter.inspect_model_file(model_path)
+            if model_path.lower().endswith((".glb", ".gltf")) and int(model_info.get("triangles") or 0) <= 0:
+                return {
+                    "success": True, "tool": "check_goal", "verdict": "FAIL", "goal": goal_text,
+                    "issues": [f"Modelda poligon topilmadi: {model_path}"],
+                    "checks": ["GLB/GLTF model geometriyasi bo'sh."],
+                    "evidence_summary": "Model geometriyasi bo'sh.",
+                }
+
     fresh_issue = _fresh_evidence_issue(evidence if isinstance(evidence, dict) else {}, screenshots)
     if fresh_issue:
         return {
@@ -940,11 +982,17 @@ def tool_check_goal(goal_text: str, evidence_json_str: str = "{}") -> dict:
         res["checks"] = checks
     return res
 
-def tool_blender_headless(script_code: str, model_name: str = "3d_scene", agent_id: str = "sculptor") -> dict:
-    """Blender headless 3D sahnasini shakllantiradi va render oladi."""
+def tool_blender_headless(script_code: str, model_name: str = "3d_scene", agent_id: str = "sculptor",
+                          quality: Optional[str] = None) -> dict:
+    """Blender headless 3D sahnasini shakllantiradi va bitta render oladi.
+
+    quality: "preview" (EEVEE, tez) yoki "final" (Cycles, sekin/yuqori sifat).
+    """
     try:
         import app_adapter
-        return app_adapter.execute_blender_headless(script_code, model_name=model_name, agent_id=agent_id)
+        return app_adapter.execute_blender_headless(
+            script_code, model_name=model_name, agent_id=agent_id, quality=quality
+        )
     except Exception as e:
         return {"success": False, "tool": "blender_headless_exec", "error": str(e)}
 
@@ -958,14 +1006,22 @@ def tool_run_script(subagent: str, script_name: str, code: str = None, language:
     except Exception as e:
         return {"success": False, "tool": "runScript", "error": str(e)}
 
-def tool_figma_sync(file_key: str = "", requirement: str = "") -> dict:
+def tool_figma_sync(file_key: str = "", requirement: str = "", mode: str = "api") -> dict:
     """Figma REST API'dan haqiqiy fayl ma'lumotlarini oladi.
 
     Token yoki file key yo'q bo'lsa `needs_config` qaytaradi; soxta spec yo'q.
+    `mode="local"` — token shart emas: lokal spec (frames/tokens) yaraladi,
+    `synced: false` (Figma'ga yuborilmagan).
     """
+    if (mode or "").strip().lower() in {"local", "offline", "draft"}:
+        return tool_figma_local_spec(requirement, file_key)
     try:
         import app_adapter
-        return app_adapter.get_figma_project_info(file_key, requirement)
+        result = app_adapter.get_figma_project_info(file_key, requirement)
+        if not result.get("success") and result.get("status") == "needs_config":
+            result["hint"] = ("Token bo'lmasa ham ishlaydi: python tools.py figma_sync "
+                              "\"\" \"<talab>\" local — lokal spec (synced: false).")
+        return result
     except Exception as e:
         return {"success": False, "tool": "figma_sync", "error": str(e)}
 
@@ -1199,8 +1255,14 @@ def extract_media_paths(text: str, extensions: tuple = VIDEO_EXTENSIONS) -> list
     # 1) Qo'shtirnoq ichidagi yo'llar: "C:\papka nomi\klip.mp4" yoki '...'.
     for match in re.finditer(r'"([^"\r\n]+)"|\'([^\'\r\n]+)\'', text):
         candidate = (match.group(1) or match.group(2) or "").strip()
-        if ext_re.search(candidate):
-            add(candidate)
+        if not ext_re.search(candidate):
+            continue
+        # Qo'shtirnoq ichida izoh ham bo'lishi mumkin: "montaj: /e/vt/klip.mp4".
+        # Yo'l prefiksi ("montaj: ") probelli bo'lsa, yo'lni o'sha joydan olamiz.
+        start = re.search(r"(?:[A-Za-z]:[\\/]|/)", candidate)
+        if start and " " in candidate[: start.start()]:
+            candidate = candidate[start.start():].strip()
+        add(candidate)
 
     # 2) Absolut Windows yo'llari. `(?![A-Za-z]:[\\\\/])` keyingi disk harfi
     #    kelganda to'xtaydi — bitta satrdagi bir nechta yo'l to'g'ri bo'linadi.
@@ -1209,6 +1271,16 @@ def extract_media_paths(text: str, extensions: tuple = VIDEO_EXTENSIONS) -> list
         re.IGNORECASE,
     )
     for match in abs_pattern.finditer(text):
+        add(match.group(0))
+
+    # 2b) Absolut POSIX yo'llari: /e/vt/klip.mp4, /home/user/klip.mp4.
+    #     Avval yo'lning boshidagi "/" faqat nisbiy pattern bilan ushlanib,
+    #     kesib tashlanardi ("tmp/vt/a.mp4") va fayl topilmay FAIL bo'lardi.
+    posix_abs_pattern = re.compile(
+        r"(?<![\w:/.\\-])/(?:(?![A-Za-z]:[\\/])[^\s\"'<>|,;\r\n])*?\." + r"(?:" + ext + r")(?![A-Za-z0-9])",
+        re.IGNORECASE,
+    )
+    for match in posix_abs_pattern.finditer(text):
         add(match.group(0))
 
     # 3) Nisbiy yo'llar (probel yo'q): workspaces/editor/clip.mp4
@@ -1221,7 +1293,7 @@ def extract_media_paths(text: str, extensions: tuple = VIDEO_EXTENSIONS) -> list
     )
     for match in rel_pattern.finditer(text):
         value = match.group(0)
-        if re.match(r"^[A-Za-z]:", value):
+        if re.match(r"^[A-Za-z]:", value) or value.startswith("/"):
             continue
         if any(existing.endswith(value) or existing.endswith(value.replace("/", "\\"))
                or existing.endswith(value.replace("\\", "/")) for existing in found):
@@ -1229,6 +1301,81 @@ def extract_media_paths(text: str, extensions: tuple = VIDEO_EXTENSIONS) -> list
         add(value)
 
     return found
+
+
+def _even(value: float, minimum: int = 2) -> int:
+    """libx264 uchun juft o'lcham (toq piksel yuqoriligini oldini oladi)."""
+    try:
+        return max(minimum, int(round(float(value) / 2.0)) * 2)
+    except (TypeError, ValueError):
+        return minimum
+
+
+def _probe_video_meta(video_path: str) -> Dict[str, Any]:
+    """ffprobe orqali video metama'lumoti: o'lcham, fps, davomiylik, ovoz.
+
+    Video oqimi bo'lmasa (audio-only, buzilgan fayl) bo'sh dict qaytadi —
+    montaj bunday faylni kirish sifatida qabul qilmasligi kerak.
+    """
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        return {}
+    try:
+        proc = subprocess.run(
+            [ffprobe, "-v", "error", "-print_format", "json",
+             "-show_format", "-show_streams", video_path],
+            capture_output=True, text=True, timeout=30,
+        )
+    except subprocess.SubprocessError as exc:
+        LOGGER.warning("ffprobe ishlamadi (%s): %s", type(exc).__name__, exc)
+        return {}
+    if proc.returncode != 0 or not (proc.stdout or "").strip():
+        return {}
+    try:
+        data = json.loads(proc.stdout)
+    except (ValueError, TypeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    streams = [s for s in (data.get("streams") or []) if isinstance(s, dict)]
+    video = next((s for s in streams if s.get("codec_type") == "video"), None)
+    if not video:
+        return {}
+    meta: Dict[str, Any] = {
+        "width": int(video.get("width") or 0),
+        "height": int(video.get("height") or 0),
+        "has_audio": any(s.get("codec_type") == "audio" for s in streams),
+        "duration": 0.0,
+        "fps": 0.0,
+    }
+    duration = (data.get("format") or {}).get("duration") or video.get("duration")
+    try:
+        meta["duration"] = round(float(duration), 3) if duration else 0.0
+    except (TypeError, ValueError):
+        meta["duration"] = 0.0
+    rate = str(video.get("avg_frame_rate") or video.get("r_frame_rate") or "0/1")
+    try:
+        num, _, den = rate.partition("/")
+        meta["fps"] = round(float(num) / float(den or 1), 3)
+    except (TypeError, ValueError, ZeroDivisionError):
+        meta["fps"] = 0.0
+    return meta
+
+
+def _montage_target_size(metas: List[Dict[str, Any]], max_dim: int) -> tuple:
+    """Chiqish o'lchami: eng katta klip o'lchami, `max_dim` bilan cheklangan.
+
+    Avval 1280x720 qattiq kodlangan edi: 1080p/4K manba kichraytirilar va
+    vertikal (9:16) klip kadr o'rtasida ingichka chiziq bo'lib qolardi.
+    """
+    best = max(metas, key=lambda m: int(m.get("width") or 0) * int(m.get("height") or 0))
+    width = _even(best.get("width") or 1280)
+    height = _even(best.get("height") or 720)
+    limit = max(int(max_dim or 0), 16)
+    scale = min(1.0, float(limit) / float(max(width, height)))
+    if scale < 1.0:
+        width, height = _even(width * scale), _even(height * scale)
+    return width, height
 
 
 def _probe_video_frames(video_path: str) -> int:
@@ -1248,11 +1395,26 @@ def _probe_video_frames(video_path: str) -> int:
 
 
 def tool_video_render(spec: str, duration: float = 3.0, output_path: str = None,
-                      fmt: str = "mp4", inputs: list = None, audio_path: str = None) -> dict:
-    """Haqiqiy kirish videolaridan FFmpeg bilan montaj qiladi.
+                      fmt: str = "mp4", inputs: list = None, audio_path: str = None,
+                      max_dimension: int = 0, transition: str = "",
+                      transition_seconds: float = 0.5, music_path: str = None,
+                      music_volume: float = 0.25, duck: bool = True) -> dict:
+    """Haqiqiy kirish videolaridan FFmpeg bilan montaj qiladi (ovoz bilan).
 
     `spec` ichidagi video fayl yo'llari yoki `inputs` ishlatiladi. Kirish
     fayli bo'lmasa soxta gradient yaratilmaydi — halol FAIL qaytariladi.
+
+    - `duration` — HAR BIR klip uchun maksimal soniya (0 = to'liq uzunlik).
+    - Chiqish o'lchami eng katta klipdan olinadi (`max_dimension` yoki
+      `NEXUS_MONTAGE_MAX_DIM`, standart 1920) — vertikal klip ham to'g'ri
+      nisbatda qoladi.
+    - Klip ovozi saqlanadi; ovozsiz kliplar jim audio bilan to'ldiriladi.
+    - `transition` (masalan `fade`, `dissolve`, `wipeleft`) berilsa kliplar
+      `xfade` + `acrossfade` bilan kesishadi; standart holat — qattiq kesim.
+    - `music_path` berilsa musiqa klip ovozi ostiga aralashtiriladi va
+      `duck=True` bo'lsa klip ovozi chiqqanda avtomatik pasaytiriladi.
+    - `audio_path` berilsa u klip ovozlari o'rnini butunlay bosadi.
+    - Natija ffprobe bilan tekshiriladi (o'lcham, davomiylik, ovoz).
     """
     if not (spec or "").strip():
         return {"success": False, "tool": "video_render", "error": "Spec bo'sh"}
@@ -1295,51 +1457,279 @@ def tool_video_render(spec: str, duration: float = 3.0, output_path: str = None,
         out_name += ".mp4"
     out_path = os.path.join(workdir, out_name)
 
-    fps = 24
-    max_seconds = max(float(duration or 0), 0.0)
-    filters = []
-    for idx in range(len(valid)):
-        trim = f"trim=start=0:end={max_seconds},setpts=PTS-STARTPTS," if max_seconds > 0 else "setpts=PTS-STARTPTS,"
-        filters.append(f"[{idx}:v]{trim}fps={fps},scale=1280:720:force_original_aspect_ratio=decrease,"
-                       f"pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1[v{idx}]")
-    # Har bir trim zanjirining chiqishi [vN] bilan belgilangan; concat ularni
-    # shu tartibda iste'mol qiladi. Yana [vN] qo'shish "trailing garbage" beradi.
-    concat_inputs = "".join(f"[v{i}]" for i in range(len(valid)))
-    concat = f"{concat_inputs}concat=n={len(valid)}:v=1:a=0[outv]"
+    # Kirish metama'lumoti: o'lcham/fps/davomiylik/ovoz bor-yo'qligi.
+    metas: List[Dict[str, Any]] = []
+    usable: List[str] = []
+    skipped: List[Dict[str, Any]] = []
+    for path in valid:
+        meta = _probe_video_meta(path)
+        if meta.get("width") and meta.get("height"):
+            metas.append(meta)
+            usable.append(path)
+        else:
+            skipped.append({"path": path, "reason": "video oqimi yo'q yoki fayl o'qilmadi"})
+    if not usable:
+        return {
+            "success": False,
+            "tool": "video_render",
+            "error": (
+                "Kirish fayllarida o'qiladigan video oqimi yo'q: "
+                f"{', '.join(os.path.basename(s['path']) for s in skipped[:3])}"
+            ),
+            "skipped": skipped[:10],
+        }
 
-    cmd = [ffmpeg, "-y"]
-    for p in valid:
-        cmd += ["-i", p]
+    is_gif = out_name.endswith(".gif")
+    try:
+        max_dim = int(max_dimension or os.environ.get("NEXUS_MONTAGE_MAX_DIM") or 0)
+    except (TypeError, ValueError):
+        max_dim = 0
+    width, height = _montage_target_size(metas, max_dim or (480 if is_gif else 1920))
+
+    # fps: manba kliplar orasidagi eng yuqori qiymat (24-60 oralig'ida),
+    # shunda 30/60fps material sekinlashtirilmaydi.
+    source_fps = max([float(m.get("fps") or 0.0) for m in metas] + [0.0])
+    fps = int(min(max(round(source_fps) if source_fps else 24, 24), 60))
+
+    # `duration` — HAR BIR klip uchun yuqori chegara (0 = to'liq uzunlik).
+    limit = max(float(duration or 0.0), 0.0)
+    clip_seconds: List[float] = []
+    for meta in metas:
+        seconds = float(meta.get("duration") or 0.0)
+        clip_seconds.append(min(seconds, limit) if (limit > 0 and seconds > 0) else seconds)
+
     audio_source = None
     if audio_path and os.path.isfile(audio_path) and os.path.getsize(audio_path) > 0:
         audio_source = audio_path
-        cmd += ["-i", audio_path]
-    cmd += ["-filter_complex", ";".join(filters) + ";" + concat, "-map", "[outv]"]
-    if audio_source:
-        cmd += ["-map", f"{len(valid)}:a", "-c:a", "aac", "-shortest"]
-    if out_name.endswith(".gif"):
+
+    music_source = None
+    if music_path and os.path.isfile(music_path) and os.path.getsize(music_path) > 0:
+        music_source = music_path
+    try:
+        music_gain = min(max(float(music_volume), 0.0), 2.0)
+    except (TypeError, ValueError):
+        music_gain = 0.25
+
+    # O'tishlar (xfade): faqat foydalanuvchi so'rasa. Kesish davomiyligi eng
+    # qisqa klipning yarmidan oshmaydi va 2s bilan cheklanadi — aks holda
+    # xfade offset manfiy bo'lib filtergraph buziladi.
+    transition_name = (transition or "").strip().lower()
+    if transition_name in {"none", "cut", "qattiq", "yo'q"}:
+        transition_name = ""
+    fade_seconds = 0.0
+    if transition_name and len(metas) > 1 and all(s > 0 for s in clip_seconds):
+        try:
+            fade_seconds = float(transition_seconds or 0.5)
+        except (TypeError, ValueError):
+            fade_seconds = 0.5
+        shortest = min(clip_seconds)
+        fade_seconds = min(max(fade_seconds, 0.1), 2.0, shortest / 2.0)
+    if fade_seconds <= 0:
+        transition_name = ""
+
+    # Kutilgan yakuniy davomiylik: kesishmalar umumiy vaqtni qisqartiradi.
+    total_seconds = sum(s for s in clip_seconds if s > 0)
+    if transition_name and len(clip_seconds) > 1:
+        total_seconds -= fade_seconds * (len(clip_seconds) - 1)
+    total_seconds = max(total_seconds, 0.0)
+
+    cmd = [ffmpeg, "-y"]
+    for p in usable:
+        cmd += ["-i", p]
+    next_input = len(usable)
+    audio_index = None
+    if audio_source and not is_gif:
+        audio_index = next_input
+        cmd += ["-i", audio_source]
+        next_input += 1
+    music_index = None
+    if music_source and not is_gif and not audio_source:
+        music_index = next_input
+        cmd += ["-i", music_source]
+        next_input += 1
+
+    # Ovozsiz kliplar uchun jim (silent) audio qo'shamiz — aks holda concat
+    # a=1 bo'lganda ovozli va ovozsiz kliplarni birga ulab bo'lmaydi.
+    filters: List[str] = []
+    silence_index: Dict[int, int] = {}
+    if not is_gif and not audio_source:
+        for idx, meta in enumerate(metas):
+            if meta.get("has_audio"):
+                continue
+            seconds = max(clip_seconds[idx] or 0.0, 0.1)
+            cmd += ["-f", "lavfi", "-t", f"{seconds:.3f}", "-i",
+                    "anullsrc=channel_layout=stereo:sample_rate=48000"]
+            silence_index[idx] = next_input
+            next_input += 1
+
+    for idx in range(len(metas)):
+        chain: List[str] = []
+        if limit > 0:
+            chain.append(f"trim=start=0:end={limit:.3f}")
+        chain += [
+            "setpts=PTS-STARTPTS",
+            f"fps={fps}",
+            f"scale={width}:{height}:force_original_aspect_ratio=decrease",
+            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black",
+            "setsar=1",
+            "format=yuv420p",
+        ]
+        filters.append(f"[{idx}:v]" + ",".join(chain) + f"[v{idx}]")
+
+    if not is_gif and not audio_source:
+        # Har bir klip ovozi: tekshirilgan davomiylikka trim, qisqa ovoz
+        # `apad` bilan to'ldiriladi, keyin 48kHz stereo AAC uchun tekislanadi.
+        for idx, meta in enumerate(metas):
+            seconds = clip_seconds[idx]
+            if idx in silence_index:
+                chain = []
+                if seconds > 0:
+                    chain.append(f"atrim=start=0:end={seconds:.3f}")
+                chain += ["asetpts=PTS-STARTPTS", "aresample=48000",
+                          "aformat=sample_fmts=fltp:channel_layouts=stereo"]
+                filters.append(f"[{silence_index[idx]}:a]" + ",".join(chain) + f"[a{idx}]")
+                continue
+            chain = []
+            if limit > 0:
+                chain.append(f"atrim=start=0:end={limit:.3f}")
+            chain.append("asetpts=PTS-STARTPTS")
+            if seconds > 0:
+                chain.append(f"apad=whole_dur={seconds:.3f}")
+            chain += ["aresample=48000", "aformat=sample_fmts=fltp:channel_layouts=stereo"]
+            filters.append(f"[{idx}:a]" + ",".join(chain) + f"[a{idx}]")
+
+    # Har bir trim zanjirining chiqishi [vN]/[aN] bilan belgilangan; keyingi
+    # bosqich ularni shu tartibda iste'mol qiladi (concat yoki xfade).
+    if transition_name and len(metas) > 1:
+        previous = "[v0]"
+        cumulative = clip_seconds[0]
+        for idx in range(1, len(metas)):
+            offset = max(cumulative - fade_seconds, 0.0)
+            label = "[vout]" if idx == len(metas) - 1 else f"[vx{idx}]"
+            filters.append(
+                f"{previous}[v{idx}]xfade=transition={transition_name}"
+                f":duration={fade_seconds:.3f}:offset={offset:.3f}{label}"
+            )
+            previous = label
+            cumulative += clip_seconds[idx] - fade_seconds
+    else:
+        concat_inputs = "".join(f"[v{i}]" for i in range(len(metas)))
+        filters.append(f"{concat_inputs}concat=n={len(metas)}:v=1:a=0[vout]")
+
+    audio_out = None
+    if not is_gif and not audio_source:
+        if transition_name and len(metas) > 1:
+            previous = "[a0]"
+            for idx in range(1, len(metas)):
+                label = "[aout]" if idx == len(metas) - 1 else f"[ax{idx}]"
+                filters.append(
+                    f"{previous}[a{idx}]acrossfade=d={fade_seconds:.3f}:c1=tri:c2=tri{label}"
+                )
+                previous = label
+        else:
+            concat_inputs = "".join(f"[a{i}]" for i in range(len(metas)))
+            filters.append(f"{concat_inputs}concat=n={len(metas)}:v=0:a=1[aout]")
+        audio_out = "[aout]"
+
+    # Musiqa: klip ovozi ostiga aralashtiriladi. `duck` yoqilgan bo'lsa
+    # sidechaincompress klip ovozi chiqqanda musiqani avtomatik pasaytiradi.
+    if music_index is not None:
+        music_chain = []
+        if total_seconds > 0:
+            music_chain.append(f"atrim=start=0:end={total_seconds:.3f}")
+        music_chain += [
+            "asetpts=PTS-STARTPTS",
+            f"volume={music_gain:.2f}",
+            "aresample=48000",
+            "aformat=sample_fmts=fltp:channel_layouts=stereo",
+        ]
+        filters.append(f"[{music_index}:a]" + ",".join(music_chain) + "[mus]")
+        if duck and audio_out:
+            filters.append(f"{audio_out}asplit=2[amain][akey]")
+            filters.append(
+                "[mus][akey]sidechaincompress=threshold=0.03:ratio=6:attack=15:release=300[musduck]"
+            )
+            filters.append("[amain][musduck]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[afin]")
+        else:
+            filters.append(f"{audio_out}[mus]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[afin]")
+        audio_out = "[afin]"
+
+    cmd += ["-filter_complex", ";".join(filters), "-map", "[vout]"]
+    if not is_gif:
+        if audio_source:
+            cmd += ["-map", f"{audio_index}:a", "-c:a", "aac", "-b:a", "192k", "-shortest"]
+        else:
+            cmd += ["-map", audio_out, "-c:a", "aac", "-b:a", "192k"]
+    if is_gif:
         cmd += ["-loop", "0", out_path]
     else:
-        cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", out_path]
+        cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                "-pix_fmt", "yuv420p", "-movflags", "+faststart", out_path]
 
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     except subprocess.SubprocessError as exc:
         return {"success": False, "tool": "video_render", "error": f"FFmpeg ishga tushmadi: {exc}"}
     if proc.returncode != 0 or not os.path.exists(out_path) or os.path.getsize(out_path) == 0:
         return {"success": False, "tool": "video_render", "error": (proc.stderr or "ffmpeg xato")[-600:]}
 
+    # Chiqishni tekshiramiz: davomiylik, o'lcham va ovoz haqiqatan ham
+    # kutilganidek bo'lishi shart. Avval "success: true" faqat FFmpeg kodiga
+    # qarab berilardi — ovoz butunlay yo'qolgan (jim) montaj ham PASS olardi.
+    out_meta = _probe_video_meta(out_path)
+    expected_seconds = round(total_seconds, 3)
+    wants_audio = bool(audio_source or music_source) or any(m.get("has_audio") for m in metas)
+    issues: List[str] = []
+    if not out_meta:
+        issues.append("chiqish fayli o'qilmadi (buzilgan MP4)")
+    else:
+        if not is_gif and (int(out_meta.get("width") or 0) != width
+                           or int(out_meta.get("height") or 0) != height):
+            issues.append(
+                f"o'lcham kutilgandan farq qiladi: {out_meta.get('width')}x{out_meta.get('height')} != {width}x{height}"
+            )
+        if expected_seconds > 0:
+            actual = float(out_meta.get("duration") or 0.0)
+            tolerance = max(1.0, expected_seconds * 0.1)
+            if abs(actual - expected_seconds) > tolerance:
+                issues.append(f"davomiylik kutilgandan farq qiladi: {actual}s != {expected_seconds}s")
+        if not is_gif and wants_audio and not out_meta.get("has_audio"):
+            issues.append("ovoz oqimi chiqishda yo'q — ovozli montaj jim chiqdi")
+
     res = {
-        "success": True,
+        "success": not issues,
         "tool": "video_render",
         "spec": spec[:120],
-        "inputs": [os.path.abspath(p) for p in valid],
+        "inputs": [os.path.abspath(p) for p in usable],
         "audio": os.path.abspath(audio_source) if audio_source else None,
         "video_path": os.path.abspath(out_path),
         "frames": _probe_video_frames(out_path),
         "fps": fps,
+        "width": width,
+        "height": height,
         "bytes": os.path.getsize(out_path),
+        "transition": transition_name or None,
+        "transition_seconds": round(fade_seconds, 3) if transition_name else 0.0,
+        "music": os.path.abspath(music_source) if music_source else None,
+        "music_volume": round(music_gain, 2) if music_index is not None else 0.0,
+        "clips": [
+            {"path": os.path.abspath(p), "width": m.get("width"), "height": m.get("height"),
+             "seconds": clip_seconds[i], "has_audio": bool(m.get("has_audio"))}
+            for i, (p, m) in enumerate(zip(usable, metas))
+        ],
+        "validation": {
+            "valid": not issues,
+            "issues": issues,
+            "expected_seconds": expected_seconds,
+            "duration": round(float(out_meta.get("duration") or 0.0), 3) if out_meta else 0.0,
+            "has_audio": bool(out_meta.get("has_audio")) if out_meta else False,
+        },
     }
+    if skipped:
+        res["skipped"] = skipped[:10]
+    if issues:
+        res["error"] = "Montaj sifat tekshiruvidan o'tmadi: " + "; ".join(issues)
+        return res
     try:
         from PIL import Image
         static_dir = get_static_screenshots_dir()
@@ -1360,11 +1750,75 @@ def _first_frame_of(video_path: str, workdir: str) -> str:
     return frame
 
 
-def tool_anim_render(keyframes_json: str, duration: float = 2.0, output_path: str = None) -> dict:
-    """Keyframe JSON'dan haqiqiy animatsiya (GIF) render qiladi.
+def tool_blender_video(script_code: str, output_path: str, fps: int = 24,
+                       agent_id: str = "sculptor") -> dict:
+    """bpy skriptdan haqiqiy MP4 render qiladi (kadrlar -> FFmpeg).
+
+    `execute_blender_video` atrofidagi yupqa qatlam: bitta joyda tekshiruv va
+    aniq xato matni qaytaradi (skript bo'sh bo'lsa Blender'da 30s kutmaslik
+    uchun avval to'xtaydi).
+    """
+    if not (script_code or "").strip():
+        return {"success": False, "tool": "blender_video", "error": "Skript bo'sh"}
+    if "frame_end" not in script_code:
+        return {
+            "success": False, "tool": "blender_video",
+            "error": "Skriptda frame_start/frame_end yo'q — animatsiya diapazoni noma'lum",
+        }
+    try:
+        from app_adapter import execute_blender_video
+    except ImportError as exc:
+        return {"success": False, "tool": "blender_video", "error": f"app_adapter yuklanmadi: {exc}"}
+    out_path = os.path.abspath(output_path)
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    return execute_blender_video(script_code, out_path, fps=fps, agent_id=agent_id)
+
+
+def tool_blender_anim_scene(goal: str, seconds: float = 3.0, output_path: str = None,
+                            fps: int = 24, agent_id: str = "sculptor") -> dict:
+    """Matndan haqiqiy 3D animatsiya MP4 render qiladi (kamera orbitasi).
+
+    Agentdan to'liq bpy skript yozish talab qilinmaydi: sahna vazifa matnidan
+    quriladi (`build_scene_script_from_goal`), kamera orbitasi va kadr
+    diapazoni avtomatik qo'shiladi. Natija — montaj uchun tayyor klip.
+    """
+    if not (goal or "").strip():
+        return {"success": False, "tool": "blender_anim_scene", "error": "Vazifa matni bo'sh"}
+    try:
+        from app_adapter import build_animated_scene_script, parse_duration_seconds, parse_visual_spec
+    except ImportError as exc:
+        return {"success": False, "tool": "blender_anim_scene", "error": f"app_adapter yuklanmadi: {exc}"}
+    try:
+        seconds_value = float(seconds or 0.0)
+    except (TypeError, ValueError):
+        seconds_value = 0.0
+    if seconds_value <= 0:
+        seconds_value = parse_duration_seconds(goal, default=3.0)
+    script = build_animated_scene_script(goal, seconds_value, fps)
+    if output_path:
+        out_path = output_path
+    else:
+        out_path = os.path.join(_agent_out_dir(agent_id), "blender_anim.mp4")
+    res = tool_blender_video(script, out_path, fps=fps, agent_id=agent_id)
+    res["tool"] = "blender_anim_scene"
+    if res.get("success"):
+        res["scene"] = {
+            "shapes": parse_visual_spec(goal)["shapes"],
+            "seconds": round(float(seconds_value), 2),
+        }
+    return res
+
+
+def tool_anim_render(keyframes_json: str, duration: float = 2.0, output_path: str = None,
+                     width: int = 0, height: int = 0, fps: int = 0) -> dict:
+    """Keyframe JSON'dan haqiqiy animatsiya (GIF/MP4) render qiladi.
 
     keyframes_json — masalan: '[{"t":0,"color":"#101828"},{"t":1,"color":"#38bdf8"}]'
-    yoki fayl yo'li. Keyframe'lar orasida rang/joy interpolatsiya qilinadi.
+    yoki fayl yo'li.
+
+    O'lcham va fps ixtiyoriy: berilmasa 480x270 @12fps (tez). Ilgari ular
+    qattiq kodlangan edi — agent "1280x720" so'rasa ham 480x270 chiqardi va
+    natija jimgina kichik bo'lib qolardi.
     """
     ffmpeg = _ffmpeg_path()
     if not ffmpeg:
@@ -1385,8 +1839,17 @@ def tool_anim_render(keyframes_json: str, duration: float = 2.0, output_path: st
     if not isinstance(kfs, list) or not kfs:
         kfs = [{"t": 0, "color": "#101828"}, {"t": 1, "color": "#38bdf8"}]
 
-    fps = 12
-    frames = max(int(duration * fps), fps)
+    fps = int(fps) if fps and int(fps) > 0 else 12
+    fps = min(max(fps, 4), 60)
+    # Juft o'lchamlar (GIF/h264 uchun) va oqilona chegara: 8..1920 / 8..1080.
+    W = _even(min(max(int(width or 480), 8), 1920))
+    H = _even(min(max(int(height or 270), 8), 1080))
+    try:
+        duration_value = float(duration or 0.0)
+    except (TypeError, ValueError):
+        duration_value = 2.0
+    duration_value = min(max(duration_value, 0.2), 30.0)
+    frames = max(int(round(duration_value * fps)), fps)
     workdir = output_path and os.path.dirname(output_path) or _agent_out_dir("animator")
     os.makedirs(workdir, exist_ok=True)
     frames_dir = os.path.join(workdir, "_anim")
@@ -1405,7 +1868,6 @@ def tool_anim_render(keyframes_json: str, duration: float = 2.0, output_path: st
             return (16, 24, 40)
 
     stops = sorted(((float(k.get("t", 0)) % 1.0 or 0.0, _parse_color(k.get("color"))) for k in kfs), key=lambda p: p[0])
-    W, H = 480, 270
     for i in range(frames):
         t = i / frames
         # Keyframe'lar orasida interpolatsiya.
@@ -1440,18 +1902,398 @@ def tool_anim_render(keyframes_json: str, duration: float = 2.0, output_path: st
     if proc.returncode != 0 or not os.path.exists(out_path) or os.path.getsize(out_path) == 0:
         return {"success": False, "tool": "anim_render", "error": (proc.stderr or "ffmpeg xato")[:300]}
 
+    # Chiqishni tekshiramiz: fayl mavjud, o'lcham kutilganidek.
+    anim_meta = _probe_video_meta(out_path)
+    if not anim_meta:
+        return {"success": False, "tool": "anim_render",
+                "error": "Chiqish fayli o'qilmadi (buzilgan animatsiya)"}
+    if not out_name.endswith(".gif") and (int(anim_meta.get("width") or 0) != W
+                                          or int(anim_meta.get("height") or 0) != H):
+        return {
+            "success": False, "tool": "anim_render",
+            "error": (f"O'lcham kutilgandan farq qiladi: "
+                      f"{anim_meta.get('width')}x{anim_meta.get('height')} != {W}x{H}"),
+        }
+
     return {
         "success": True,
         "tool": "anim_render",
         "keyframes": len(kfs),
         "frames": frames,
+        "width": W,
+        "height": H,
+        "fps": fps,
+        "nominal_seconds": round(frames / fps, 2),
         "animation_path": os.path.abspath(out_path),
         "bytes": os.path.getsize(out_path),
     }
 
 
-def tool_notion_api(action: str = "search", payload: str = "") -> dict:
-    """Notion API. NOTION_TOKEN env bo'lsa haqiqiy so'rov, bo'lmasa halol xato."""
+SECURITY_SCAN_SKIP_DIRS = {
+    ".git", "node_modules", ".venv", "venv", "__pycache__", ".pytest_cache",
+    "dist", "build", ".next", ".mypy_cache", ".ruff_cache", "video_frames", "_anim",
+}
+
+SECURITY_SCAN_EXTENSIONS = {
+    ".py", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs", ".json", ".yml",
+    ".yaml", ".toml", ".ini", ".cfg", ".env", ".sh", ".bat", ".ps1", ".html",
+}
+
+# Har bir qoida: (severity, title, regex, tavsiya)
+SECURITY_SCAN_RULES = (
+    ("critical", "Hardcoded secret",
+     re.compile(r"(?i)\b(api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|"
+                r"client[_-]?secret|password|passwd|private[_-]?key)\b\s*[:=]\s*"
+                r"[\"'][^\"'\s]{8,}[\"']"),
+     "Sirni .env/env o'zgaruvchisiga ko'chiring, kodda qoldirmang."),
+    ("critical", "eval/exec with input",
+     re.compile(r"(?<![\w.\"'\\])(?<!async\s)(?<!function\s)(?<!def\s)(eval|exec)\s*\(\s*(?![\"']{3})"),
+     "eval/exec o'rniga xavfsiz parser ishlatilsin."),
+    ("high", "shell=True",
+     re.compile(r"subprocess\.[A-Za-z_]+\([^\n]*shell\s*=\s*True"),
+     "Argumentlarni ro'yxat sifatida bering, shell=True dan qoching."),
+    ("high", "TLS verification disabled",
+     re.compile(r"verify\s*=\s*False"),
+     "TLS tekshiruvini o'chirmang."),
+    ("high", "SQL built by concatenation",
+     re.compile(r"(?i)execute\s*\(\s*(f[\"']|[\"'][^\"']*[\"']\s*(\+|%)\s*)"
+                r"[^\n]*(select|insert|update|delete)"),
+     "Parametrlangan so'rov (?, %s) ishlatilsin."),
+    ("high", "os.system call",
+     re.compile(r"(?<![\"'\\])os\.system\s*\("),
+     "subprocess.run(args_list) ishlatilsin."),
+    ("medium", "Wildcard CORS",
+     re.compile(r"allow_origins\s*=\s*\[\s*[\"']\*[\"']"),
+     "Ruxsat etilgan domenlar ro'yxatini aniq bering."),
+    ("medium", "Debug mode on",
+     re.compile(r"(?<![A-Za-z0-9_])debug\s*=\s*True"),
+     "Ishlab chiqarishda debug o'chirilgan bo'lsin."),
+    ("medium", "Path traversal pattern",
+     re.compile(r"[\"']\.\.[\\/]\.\.[\\/]"),
+     "Yo'lni `resolve()` + ildiz tekshiruvi bilan cheklang."),
+    ("low", "Broad exception swallow",
+     re.compile(r"except\s+Exception\s*:\s*(pass|\n\s*pass)"),
+     "Xatoni logga yozing — jimgina yutib yubormang."),
+)
+
+
+def tool_security_scan(target: str = "", max_files: int = 2000, max_findings: int = 200) -> dict:
+    """Loyiha kodini statik xavfsizlik qoidalari bilan tekshiradi.
+
+    Sentinel agentining asosiy instrumenti: haqiqiy fayllarni o'qiydi va
+    taxmin qilmasdan `fayl:qator` bilan topilmalarni qaytaradi. Faqat matnli
+    kod fayllari, cheklangan hajm va fayl soni (katta repo'da ham tez).
+    """
+    root = os.path.abspath(target or "")
+    if not target or target in (".", "./", ".\\"):
+        # Agent ish papkasida (workspaces/<agent>) turadi; sentinel esa butun
+        # loyihani tekshirishi kerak. Loyiha ildizi env orqali beriladi
+        # (CONDUIT_PROJECT_ROOT), aks holda app_adapter'dan aniqlanadi.
+        env_root = os.environ.get("CONDUIT_PROJECT_ROOT", "").strip()
+        if env_root and os.path.isdir(env_root):
+            root = os.path.abspath(env_root)
+        else:
+            try:
+                import app_adapter
+
+                root = os.path.abspath(os.path.dirname(app_adapter.WORKSPACES_ROOT))
+            except ImportError:
+                root = os.path.abspath(os.getcwd())
+    if not os.path.isdir(root):
+        return {"success": False, "tool": "security_scan",
+                "error": f"Papka topilmadi: {root}"}
+
+    findings: List[Dict[str, Any]] = []
+    files_scanned = 0
+    skipped_large = 0
+    truncation = None
+
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SECURITY_SCAN_SKIP_DIRS]
+        for name in filenames:
+            if files_scanned >= max(1, int(max_files)):
+                truncation = f"Fayl chegarasi ({max_files}) yetdi — skan to'xtatildi"
+                break
+            ext = os.path.splitext(name)[1].lower()
+            if ext not in SECURITY_SCAN_EXTENSIONS:
+                continue
+            path = os.path.join(dirpath, name)
+            try:
+                size = os.path.getsize(path)
+            except OSError:
+                continue
+            if size == 0 or size > 512 * 1024:
+                skipped_large += 1
+                continue
+            try:
+                with open(path, "r", encoding="utf-8", errors="ignore") as handle:
+                    lines = handle.read().splitlines()
+            except OSError as exc:
+                LOGGER.warning("Skan faylini o'qib bo'lmadi (%s): %s", name, exc)
+                continue
+            files_scanned += 1
+            relative = os.path.relpath(path, root)
+            normalized = relative.replace(os.sep, "/")
+            # Test fayllaridagi "yomon kod" namunalari va `workspaces/` dagi
+            # generatsiya qilingan sandbox fayllari ataylab shunday yoziladi —
+            # ularni kritik deb ko'rsatish haqiqiy muammoni ko'mib tashlaydi.
+            normalized_lower = f"/{normalized.lower()}"
+            is_test_file = (
+                "/tests/" in normalized_lower
+                or os.path.basename(normalized).startswith("test_")
+            )
+            is_workspace_artifact = normalized_lower.startswith("/workspaces/")
+            severity_floor = None
+            if is_test_file:
+                severity_floor = "test fayl"
+            elif is_workspace_artifact:
+                severity_floor = "workspace artefakt"
+            for number, line in enumerate(lines, start=1):
+                if len(line) > 2000:
+                    line = line[:2000]
+                # Inline istisno: `# nosec` / `# secscan:ignore` — shu qatorda
+                # yoki undan bir qator yuqorida. Har bir istisno sababi bir
+                # qatorda yozilishi shart, shunda u ko'zdan qochmaydi.
+                marker = line
+                if number >= 2:
+                    marker += "\n" + lines[number - 2]
+                if "# nosec" in marker or "# secscan:ignore" in marker:
+                    continue
+                for severity, title, pattern, advice in SECURITY_SCAN_RULES:
+                    if not pattern.search(line):
+                        continue
+                    findings.append({
+                        "severity": "low" if severity_floor else severity,
+                        "rule": f"{title} ({severity_floor})" if severity_floor else title,
+                        "file": relative,
+                        "line": number,
+                        "code": line.strip()[:200],
+                        "advice": advice,
+                    })
+                    if len(findings) >= max(1, int(max_findings)):
+                        truncation = f"Topilma chegarasi ({max_findings}) yetdi"
+                        break
+                if truncation and len(findings) >= max(1, int(max_findings)):
+                    break
+            if truncation and len(findings) >= max(1, int(max_findings)):
+                break
+        if truncation and len(findings) >= max(1, int(max_findings)):
+            break
+
+    weights = {"critical": 10, "high": 5, "medium": 2, "low": 1}
+    counts = {level: sum(1 for f in findings if f["severity"] == level)
+              for level in ("critical", "high", "medium", "low")}
+    score = max(0, 100 - sum(weights[level] * count for level, count in counts.items()))
+
+    return {
+        "success": True,
+        "tool": "security_scan",
+        "target": root,
+        "files_scanned": files_scanned,
+        "skipped_large_files": skipped_large,
+        "counts": counts,
+        "score": score,
+        "verdict": "clean" if not findings else "issues",
+        "findings": findings,
+        "truncated": truncation,
+        "warning": (
+            f"Faqat {files_scanned} fayl skan qilindi — nishon juda tor bo'lishi mumkin "
+            "(to'liq loyiha tekshirildi deb hisoblamang)."
+            if files_scanned < 5 else None
+        ),
+        "note": "Statik skan — runtime test emas. Topilmalar fayl:qator bilan beriladi.",
+    }
+
+def _local_artifact_path(agent_id: str, prefix: str, ext: str, seed: str = "") -> str:
+    """Lokal artefakt yo'li (token yo'q bo'lganda qoralama uchun)."""
+    import hashlib as _hashlib
+
+    out_dir = _agent_out_dir(agent_id)
+    os.makedirs(out_dir, exist_ok=True)
+    digest = _hashlib.sha256((seed or prefix).encode("utf-8")).hexdigest()[:8]
+    return os.path.join(out_dir, f"{prefix}_{digest}.{ext}")
+
+
+def _notion_draft_blocks(text: str) -> list:
+    """Matnni Notion API'ga mos bloklar ro'yxatiga aylantiradi.
+
+    Faqat lokal qoralama uchun — API'ga yuborilmaydi, lekin struktura
+    `POST /v1/pages` formatiga mos bo'ladi (foydalanuvchi keyin import qiladi).
+    """
+    blocks: list = []
+    for raw_line in (text or "").splitlines():
+        line = raw_line.rstrip()
+        if not line.strip():
+            continue
+        if line.startswith("### "):
+            blocks.append({"object": "block", "type": "heading_3",
+                           "heading_3": {"rich_text": [{"type": "text", "text": {"content": line[4:][:2000]}}]}})
+        elif line.startswith("## "):
+            blocks.append({"object": "block", "type": "heading_2",
+                           "heading_2": {"rich_text": [{"type": "text", "text": {"content": line[3:][:2000]}}]}})
+        elif line.startswith("# "):
+            blocks.append({"object": "block", "type": "heading_1",
+                           "heading_1": {"rich_text": [{"type": "text", "text": {"content": line[2:][:2000]}}]}})
+        elif line.lstrip().startswith(("- ", "* ")):
+            blocks.append({"object": "block", "type": "bulleted_list_item",
+                           "bulleted_list_item": {"rich_text": [{"type": "text", "text": {"content": line.lstrip()[2:][:2000]}}]}})
+        else:
+            blocks.append({"object": "block", "type": "paragraph",
+                           "paragraph": {"rich_text": [{"type": "text", "text": {"content": line.strip()[:2000]}}]}})
+    return blocks
+
+
+def tool_notion_draft(title: str, body: str, agent_id: str = "notion") -> dict:
+    """Notion'ga yubormasdan lokal qoralama yaratadi (token shart emas).
+
+    Qaytaradi: Markdown fayl (import uchun) + Notion bloklari JSON.
+    `synced: false` — hech qachon "Notion'ga yozildi" deb da'vo qilinmaydi.
+    """
+    text = (body or "").strip()
+    if not text:
+        return {"success": False, "tool": "notion_draft", "error": "Qoralama matni bo'sh"}
+    heading = (title or text.splitlines()[0] or "Conduit qoralamasi").strip()[:120]
+    blocks = _notion_draft_blocks(text)
+    md_lines = [
+        f"# {heading}",
+        "",
+        "> Conduit lokal qoralamasi — Notion'ga yuborilmagan (NOTION_TOKEN yo'q).",
+        "> Import: Notion → Import → Markdown / Text.",
+        "",
+        text,
+        "",
+    ]
+    md_path = _local_artifact_path(agent_id, "notion_draft", "md", heading + text)
+    json_path = _local_artifact_path(agent_id, "notion_blocks", "json", heading + text)
+    with open(md_path, "w", encoding="utf-8") as handle:
+        handle.write("\n".join(md_lines))
+    with open(json_path, "w", encoding="utf-8") as handle:
+        json.dump({"title": heading, "synced": False,
+                   "children": blocks}, handle, ensure_ascii=False, indent=2)
+    return {
+        "success": True,
+        "tool": "notion_draft",
+        "mode": "local_draft",
+        "synced": False,
+        "title": heading,
+        "blocks": len(blocks),
+        "markdown_path": os.path.abspath(md_path),
+        "blocks_json_path": os.path.abspath(json_path),
+        "bytes": os.path.getsize(md_path),
+        "note": "Bu fayl Notion'ga yuborilmadi — NOTION_TOKEN sozlanmagan.",
+    }
+
+
+def tool_slack_draft(channel: str, text: str, agent_id: str = "slack") -> dict:
+    """Slack'ka yubormasdan lokal xabar qoralamasini yaratadi."""
+    message = (text or "").strip()
+    if not message:
+        return {"success": False, "tool": "slack_draft", "error": "Xabar matni bo'sh"}
+    target = (channel or "#general").strip()
+    payload = {
+        "channel": target,
+        "text": message[:3000],
+        "mrkdwn": True,
+        "blocks": [{"type": "section",
+                    "text": {"type": "mrkdwn", "text": message[:3000]}}],
+        "synced": False,
+    }
+    json_path = _local_artifact_path(agent_id, "slack_draft", "json", target + message)
+    md_path = _local_artifact_path(agent_id, "slack_draft", "md", target + message)
+    with open(json_path, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+    with open(md_path, "w", encoding="utf-8") as handle:
+        handle.write(f"# Slack qoralama\n\n- Kanal: {target}\n- Holat: yuborilmagan (SLACK_BOT_TOKEN yo'q)\n\n{message}\n")
+    return {
+        "success": True,
+        "tool": "slack_draft",
+        "mode": "local_draft",
+        "synced": False,
+        "channel": target,
+        "payload_path": os.path.abspath(json_path),
+        "preview_path": os.path.abspath(md_path),
+        "bytes": os.path.getsize(json_path),
+        "note": "Xabar yuborilmadi — SLACK_BOT_TOKEN sozlanmagan.",
+    }
+
+
+def tool_figma_local_spec(requirement: str, file_key: str = "", agent_id: str = "designer") -> dict:
+    """Figma tokensiz lokal dizayn spec yaratadi (token/komponentlar/frames).
+
+    Bu haqiqiy Figma fayli EMAS: `synced: false`. Foydalanuvchi keyin shu
+    spec'ni Figma'ga import qilishi yoki token bilan haqiqiy faylni
+    sinxronlashi mumkin.
+    """
+    text = (requirement or "").strip()
+    if not text:
+        return {"success": False, "tool": "figma_local_spec", "error": "Talab matni bo'sh"}
+    try:
+        import app_adapter
+        spec = app_adapter.parse_visual_spec(text)
+    except Exception:
+        spec = {"colors": ["#101828", "#38bdf8"], "shapes": ["rect"], "count": 1, "background": "#ffffff"}
+    colors = [c if isinstance(c, str) and c.startswith("#") else "#101828" for c in (spec.get("colors") or [])]
+    if not colors:
+        colors = ["#101828", "#38bdf8"]
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
+    size_match = re.search(r"(\d{3,4})\s*[x×]\s*(\d{3,4})", text)
+    width, height = (int(size_match.group(1)), int(size_match.group(2))) if size_match else (1440, 900)
+    palette = {f"color{i + 1}": value for i, value in enumerate(colors[:6])}
+    elements = []
+    for index, shape in enumerate(spec.get("shapes") or ["rect"]):
+        elements.append({
+            "id": f"element-{index + 1}",
+            "type": shape,
+            "x": 80 + index * 160,
+            "y": 120,
+            "width": 240,
+            "height": 160,
+            "fill": colors[index % len(colors)],
+        })
+    payload = {
+        "name": text.splitlines()[0][:60],
+        "synced": False,
+        "mode": "local_spec",
+        "file_key": (file_key or "").strip() or None,
+        "frames": [{
+            "name": "Desktop / Main",
+            "width": width,
+            "height": height,
+            "background": spec.get("background") or "#ffffff",
+            "elements": elements,
+        }],
+        "tokens": {
+            "colors": palette,
+            "spacing": {"xs": 4, "sm": 8, "md": 16, "lg": 24, "xl": 32},
+            "radius": {"sm": 4, "md": 8, "lg": 16, "pill": 999},
+            "typography": {"h1": 32, "h2": 24, "body": 16, "caption": 12},
+        },
+        "note": "Lokal spec — Figma'ga yuborilmagan (FIGMA_TOKEN yo'q).",
+        "seed": digest,
+    }
+    path = _local_artifact_path(agent_id, "figma_spec", "json", text)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+    return {
+        "success": True,
+        "tool": "figma_local_spec",
+        "mode": "local_spec",
+        "synced": False,
+        "spec_path": os.path.abspath(path),
+        "frames": len(payload["frames"]),
+        "tokens": len(palette) + 3,
+        "bytes": os.path.getsize(path),
+        "note": payload["note"],
+    }
+
+def tool_notion_api(action: str = "search", payload: str = "", title: str = "") -> dict:
+    """Notion API. NOTION_TOKEN bo'lsa haqiqiy so'rov, bo'lmasa halol xato.
+
+    `action="draft"` — token shart emas: lokal qoralama (Markdown + Notion
+    bloklari) yaraladi. Bu hech qachon "Notion'ga yozildi" deb da'vo qilinmaydi.
+    """
+    if (action or "").strip().lower() in {"draft", "local", "local_draft"}:
+        return tool_notion_draft(title or "Conduit qoralamasi", payload)
     token = os.environ.get("NOTION_TOKEN", "").strip()
     if not token:
         return {
@@ -1459,6 +2301,7 @@ def tool_notion_api(action: str = "search", payload: str = "") -> dict:
             "tool": "notion_api",
             "error": "NOTION_TOKEN sozlanmagan. Sozlash: NOTION_TOKEN=secret-... env qo'shing (notion.so/my-integrations).",
             "configured": False,
+            "hint": "Token bo'lmasa ham ishlaydi: python tools.py notion_api draft \"<sarlavha>\" \"<matn>\" — lokal qoralama (synced: false).",
         }
     import urllib.request
 
@@ -1477,7 +2320,13 @@ def tool_notion_api(action: str = "search", payload: str = "") -> dict:
 
 
 def tool_slack_api(action: str = "post", channel: str = "", text: str = "Conduit xabari") -> dict:
-    """Slack API. SLACK_BOT_TOKEN env bo'lsa haqiqiy xabar, bo'lmasa halol xato."""
+    """Slack API. SLACK_BOT_TOKEN bo'lsa haqiqiy xabar, bo'lmasa halol xato.
+
+    `action="draft"` — token shart emas: yuborilmagan xabar qoralamasi
+    (JSON payload + ko'rinish) yaraladi.
+    """
+    if (action or "").strip().lower() in {"draft", "local", "local_draft"}:
+        return tool_slack_draft(channel, text)
     token = os.environ.get("SLACK_BOT_TOKEN", "").strip()
     if not token:
         return {
@@ -1485,6 +2334,7 @@ def tool_slack_api(action: str = "post", channel: str = "", text: str = "Conduit
             "tool": "slack_api",
             "error": "SLACK_BOT_TOKEN sozlanmagan. Sozlash: api.slack.com/apps -> Bot Token.",
             "configured": False,
+            "hint": "Token bo'lmasa ham ishlaydi: python tools.py slack_api draft \"#kanal\" \"<xabar>\" — lokal qoralama (synced: false).",
         }
     import urllib.request
     import urllib.parse
@@ -1615,7 +2465,8 @@ def main():
     elif cmd in ["blender_headless_exec", "blender", "sculpt"]:
         code = args[0] if args else "import bpy\nbpy.ops.mesh.primitive_cube_add()"
         model = args[1] if len(args) > 1 else "cube_model"
-        result = tool_blender_headless(code, model)
+        quality = args[2] if len(args) > 2 else os.environ.get("NEXUS_BLENDER_QUALITY")
+        result = tool_blender_headless(code, model, quality=quality)
     elif cmd in ["blender_video", "blender_anim"]:
         # Haqiqiy Blender video render: skript fayli workspace'da bo'lishi kerak.
         # Masalan: python tools.py blender_video spin_scene.py my_video.mp4 24
@@ -1630,8 +2481,27 @@ def main():
             out_path = os.path.join(os.path.dirname(os.path.abspath(script_file)), out_name)
             with open(script_file, encoding="utf-8") as _sf:
                 _code = _sf.read()
-            result = execute_blender_video(_code, out_path, fps=fps,
-                                           agent_id=os.environ.get("CONDUIT_AGENT", "sculptor"))
+            result = tool_blender_video(
+                _code, out_path, fps=fps,
+                agent_id=os.environ.get("CONDUIT_AGENT", "sculptor"),
+            )
+    elif cmd in ["blender_anim_scene", "anim_scene"]:
+        # Matndan video: `python tools.py blender_anim_scene "qizil shar 3d video" 3 out.mp4 24`
+        goal_text = args[0] if args else ""
+        seconds_arg = 0.0
+        out_arg = None
+        fps_arg = 24
+        for extra in args[1:]:
+            if re.fullmatch(r"\d+(?:[.,]\d+)?", str(extra)) and not seconds_arg:
+                seconds_arg = float(str(extra).replace(",", "."))
+            elif re.fullmatch(r"\d+", str(extra)) and seconds_arg and not out_arg:
+                fps_arg = int(extra)
+            elif str(extra).lower().endswith(".mp4"):
+                out_arg = extra
+        result = tool_blender_anim_scene(
+            goal_text, seconds_arg, output_path=out_arg, fps=fps_arg,
+            agent_id=os.environ.get("CONDUIT_AGENT", "sculptor"),
+        )
     elif cmd in ["runscript", "run_script"]:
         subagent = args[0] if args else "sculptor"
         s_name = args[1] if len(args) > 1 else "script.py"
@@ -1643,7 +2513,8 @@ def main():
         # faqat video_render shoxobchasida bog'lanardi va bu yerda
         # UnboundLocalError berardi (designer agenti umuman ishlamasdi).
         requirement = args[1] if len(args) > 1 else (args[0] if args else "")
-        result = tool_figma_sync(f_key, requirement)
+        figma_mode = args[2] if len(args) > 2 else "api"
+        result = tool_figma_sync(f_key, requirement, mode=figma_mode)
     elif cmd in ["gen_image", "genimage", "paint"]:
         prompt = args[0] if args else "abstract art"
         width = int(args[1]) if len(args) > 1 else 512
@@ -1672,6 +2543,28 @@ def main():
                 else:
                     del positional[idx]
                 break
+
+        # Ixtiyoriy flag'lar: o'tish (xfade) va musiqa.
+        def _take_flag(name: str, default=None):
+            if name in positional:
+                flag_idx = positional.index(name)
+                value = positional[flag_idx + 1] if flag_idx + 1 < len(positional) else None
+                del positional[flag_idx:flag_idx + (2 if value is not None else 1)]
+                return value if value is not None else default
+            return default
+
+        transition_name = _take_flag("--transition", "") or ""
+        transition_seconds = _take_flag("--transition-seconds", 0.5)
+        music = _take_flag("--music")
+        music_volume = _take_flag("--music-volume", 0.25)
+        try:
+            transition_seconds = float(transition_seconds)
+        except (TypeError, ValueError):
+            transition_seconds = 0.5
+        try:
+            music_volume = float(music_volume)
+        except (TypeError, ValueError):
+            music_volume = 0.25
 
         if len(positional) >= 2 and re.fullmatch(r"\d+(?:[.,]\d+)?", positional[-1]):
             duration = float(positional[-1].replace(",", "."))
@@ -1707,14 +2600,45 @@ def main():
         spec = " ".join(clips) if clips else "clip1.mp4 clip2.mp4"
         result = tool_video_render(
             spec, duration, output_path=output_path, audio_path=audio,
-            inputs=clips or None,
+            inputs=clips or None, transition=transition_name,
+            transition_seconds=transition_seconds, music_path=music,
+            music_volume=music_volume,
         )
     elif cmd in ["anim_render", "animate"]:
+        # Sintaksis: anim_render "<keyframes>" [soniya] [WxH] [fps]
         kfs = args[0] if args else ''
-        duration = float(args[1]) if len(args) > 1 else 2.0
-        result = tool_anim_render(kfs, duration)
+        duration = 2.0
+        width = height = 0
+        fps = 0
+        for extra in args[1:]:
+            raw = str(extra).strip().lower()
+            if re.fullmatch(r"\d{2,4}x\d{2,4}", raw):
+                width, height = (int(v) for v in raw.split("x"))
+            elif re.fullmatch(r"\d{1,2}", raw) and width:
+                fps = int(raw)
+            else:
+                try:
+                    duration = float(raw.replace(",", "."))
+                except ValueError:
+                    continue
+        result = tool_anim_render(kfs, duration, width=width, height=height, fps=fps)
+    elif cmd in ["security_scan", "secscan"]:
+        scan_target = args[0] if args else os.getcwd()
+        scan_max = 2000
+        if len(args) > 1 and str(args[1]).isdigit():
+            scan_max = int(args[1])
+        result = tool_security_scan(scan_target, scan_max)
     elif cmd in ["notion_api", "notion"]:
-        result = tool_notion_api(args[0] if args else "search")
+        notion_action = args[0] if args else "search"
+        if notion_action.strip().lower() in {"draft", "local", "local_draft"}:
+            # notion_api draft "<sarlavha>" "<matn>"
+            result = tool_notion_api(
+                notion_action,
+                args[2] if len(args) > 2 else (args[1] if len(args) > 1 else ""),
+                title=args[1] if len(args) > 1 else "",
+            )
+        else:
+            result = tool_notion_api(notion_action, args[1] if len(args) > 1 else "")
     elif cmd in ["slack_api", "slack"]:
         result = tool_slack_api(args[0] if args else "post", args[1] if len(args) > 1 else "", args[2] if len(args) > 2 else "Conduit xabari")
     elif cmd in ("voice_speak", "voice_clone", "voice_convert", "voice_doctor", "voice_catalog", "voice_stream"):

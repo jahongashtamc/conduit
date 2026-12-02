@@ -516,3 +516,140 @@ ketganda tozalanadi). Test mutatsiya bilan tasdiqlangan.
 **Qolgan ma'lum cheklovlar:** 6 voice testi skipped (ONNX modellari 114 MB,
 git'da yo'q — endi yuklash vositasi bor); `/ws/task` frontend'da ishlatilmaydi
 (backend uni `/ws/live` orqali ham yuboradi, shuning uchun UI ishlaydi).
+
+## 2026-12-01: Video montaj (video_render) tuzatildi
+- `video_render` endi klip ovozini saqlaydi (avval `a=0` bilan butunlay
+  tashlanardi — har qanday montaj jim chiqardi); ovozsiz kliplar
+  `anullsrc` bilan jim audio oladi, audio 48kHz stereo AAC ga tekislanadi.
+- Chiqish o'lchami eng katta klipdan olinadi (`NEXUS_MONTAGE_MAX_DIM` /
+  `max_dimension`, standart 1920); avval 1280x720 qattiq kodlangan edi —
+  1080p kichrayar, vertikal klip ingichka chiziq bo'lardi. Endi vertikal
+  klip markazda to'liq balandlikda letterbox qilinadi.
+- fps manba kliplardan olinadi (24-60), `-preset veryfast -crf 20`.
+- Natija ffprobe bilan tekshiriladi: o'lcham, davomiylik (±10%) va ovoz
+  oqimi. Tekshiruvdan o'tmasa `success: false` (avval jim montaj PASS edi).
+- `extract_media_paths`: absolut POSIX yo'l boshidagi `/` saqlanadi;
+  `"montaj: /e/vt/klip.mp4"` kabi qo'shtirnoq ichidagi prefiks kesiladi.
+- `tests/test_video_montage.py` (8 test) + backend 309 passed.
+
+## 2026-12-01: Video montaj (video_render) tuzatildi
+- `video_render` endi klip ovozini saqlaydi (avval `a=0` bilan butunlay
+  tashlanardi — har qanday montaj jim chiqardi); ovozsiz kliplar
+  `anullsrc` bilan jim audio oladi, audio 48kHz stereo AAC ga tekislanadi.
+- Chiqish o'lchami eng katta klipdan olinadi (`NEXUS_MONTAGE_MAX_DIM` /
+  `max_dimension`, standart 1920); avval 1280x720 qattiq kodlangan edi —
+  1080p kichrayar, vertikal klip ingichka chiziq bo'lardi. Endi vertikal
+  klip markazda to'liq balandlikda letterbox qilinadi.
+- fps manba kliplardan olinadi (24-60), `-preset veryfast -crf 20`.
+- Natija ffprobe bilan tekshiriladi: o'lcham, davomiylik (+-10%) va ovoz
+  oqimi. Tekshiruvdan o'tmasa `success: false` (avval jim montaj PASS edi).
+- `extract_media_paths`: absolut POSIX yo'l boshidagi `/` saqlanadi;
+  `"montaj: /e/vt/klip.mp4"` kabi qo'shtirnoq ichidagi prefiks kesiladi.
+- `tests/test_video_montage.py` (8 test) + backend 309 passed.
+
+## 2026-12-01: Montaj o'tishlari (xfade) va musiqa/ducking
+- `video_render(..., transition="fade"|"dissolve"|"wipeleft"..., transition_seconds=0.5)`:
+  video `xfade`, audio `acrossfade` zanjiri; kesish davomiyligi eng qisqa
+  klipning yarmidan oshmaydi, yakuniy davomiylik shuncha qisqaradi.
+- `music_path` + `music_volume` + `duck`: musiqa klip ovozi ostiga
+  aralashtiriladi, `sidechaincompress` bilan klip ovozi chiqqanda musiqani
+  15 dB gacha pasaytiradi (o'lchandi: musiqa -33 dB, klip ohangi -18 dB).
+- CLI: `--transition`, `--transition-seconds`, `--music`, `--music-volume`.
+- `subagents/editor/inner/doer.md`: yangi flag'lar, `validation` maydoni va
+  xato jadvali yangilandi.
+- Tekshiruv: test_video_montage 12 test; backend 313 passed; real editor
+  vazifa (task_c71ac5a3) fade 0.5s + musiqa bilan PASS (3.5s, 640x360, audio).
+
+## 2026-12-01: To'liq avtonom video zanjiri (matn -> 3D animatsiya -> montaj)
+- Yangi vosita `blender_anim_scene <matn> [soniya] [out.mp4] [fps]`: vazifa
+  matnidan sahna + kamera orbitasi + kadr diapazoni avtomatik quriladi va
+  haqiqiy MP4 render qilinadi (agent bpy skript yozishi shart emas).
+  O'lchandi: 24 kadr @24fps 1280x720, 20s.
+- `app_adapter.parse_duration_seconds()` ("3 soniya"/"5s"/"2,5 sekund") va
+  `build_animated_scene_script()` (turntable orbita, kadr soni 150 bilan
+  cheklangan, Blender 5.x `Action.fcurves` yo'qligi hisobga olingan).
+- `tools.tool_blender_video()` — `execute_blender_video` ustidagi qatlam
+  (bo'sh skript/kadr diapazoni yo'q bo'lsa darhol FAIL).
+- Sculptor whitelist'i: `blender_anim_scene`, `blender_video` qo'shildi
+  (avval agent video so'rovida "tool ruxsat etilmagan" bilan FAIL bo'lardi).
+- Pipeline: keyingi qadamga `doer_output` (artefakt yo'llari) ham uzatiladi —
+  avval faqat 400 belgilik dalil matni ketardi va editor klipni topa olmasdi.
+- Tekshiruv: pipeline `pipe_8f75d637` sculptor PASS (red_sphere.mp4, 24 kadr)
+  -> editor PASS (montage.mp4, 1280x720, 1.0s) — to'liq avtonom, qo'l tegmagan.
+
+## 2026-12-01: Subagentlar universalligi (yagona kontrakt) + animator o'lchami
+- `backend/agent_contract.py`: `UNIVERSAL_AGENT_CONTRACT` — universallik,
+  yo'l/kirish bilan ishlash, faqat haqiqiy natija, halol FAIL, bitta ish/bitta
+  natija, o'z tekshiruvi. Ilgari bu qoidalar faqat `sculptor/role.md` da edi
+  (17 agentdan 1 tasida).
+- `cli_runner.build_agent_prompt()` — prompt yig'ish alohida funksiyaga
+  chiqarildi va kontrakt shu yerda qo'shiladi; testlar prompt tarkibini
+  to'g'ridan-to'g'ri tekshiradi (`tests/test_agent_universality.py`, 11 test).
+- `anim_render` endi o'lcham/fps qabul qiladi (`... [soniya] [WxH] [fps]`):
+  avval 480x270 @12fps qattiq kodlangan edi — "1280x720 so'ra" e'tiborsiz
+  qolardi. Chiqish o'lchami va o'qilishi ffprobe bilan tekshiriladi.
+- `tests/test_tool_coverage.py`: qo'lda yozilgan tool ro'yxati endi
+  `tools.TOOL_SPECS` dan olinadi (yangi tool qo'shilganda test eskirmaydi).
+
+## 2026-12-01: inst_blender bug'i + demo qamrovi
+- Haqiqiy nuqson: `inst_blender` sfera uchun `bpy.ops.mesh.primitive_sphere_add(size=2.0)`
+  yozardi — bunday operator Blender'da yo'q (`primitive_uv_sphere_add(radius=...)`),
+  shuning uchun `conduit demo inst_blender` DOIM FAIL edi ("xato: None").
+  Endi 6 shakl xaritasi (sphere/cube/cylinder/cone/torus/plane, uz/ru/en
+  kalit so'zlar) va to'g'ri operator parametrlari.
+- `execute_blender_headless` muvaffaqiyatsiz bo'lganda `error` maydoni endi
+  har doim to'ldiriladi (avval `None` chiqardi).
+- `DEMO_TASKS` 11 -> 15 agent: `inst_image`, `inst_blender`, `inst_web`, `voice`
+  qo'shildi; `inst_video`/`inst_figma` uchun sababli istisno ro'yxati
+  (`DEMO_TASKS_WITHOUT_EXTERNAL_DEMO`) — test qamrovni qo'riqlaydi.
+- Real demo natijalari: inst_image PASS (4s), inst_blender PASS (4s),
+  inst_web PASS, voice PASS (44s, WAV 16kHz 3.6s).
+
+## 2026-12-02: Sentinel instrumenti, CORS, byudjet ko'rinishi (agent auditi)
+- Yangi vosita `security_scan <path> [max_files]`: statik xavfsizlik skani
+  (10 qoida: hardcoded secret, eval/exec, shell=True, verify=False, dinamik SQL,
+  CORS *, debug=True, traversal, jim except). Har topilma `fayl:qator`.
+  `# nosec` / `# secscan:ignore` inline istisnolari; test fayllar va
+  `workspaces/` artefaktlari `low` darajaga tushiriladi; `.next/.venv/node_modules`
+  skandan chiqariladi; `CONDUIT_PROJECT_ROOT` env bilan standart nishon.
+- Sentinel: nishon ko'rsatilmasa endi loyiha ildizini skan qiladi (avval bo'sh
+  ish papkasi → har demo FAIL). Real natija: 284 fayl, 0 critical/high/medium.
+- Sentinel topgan haqiqiy nuqson tuzatildi: `pipeline._update()` dinamik SQL
+  ustun nomlari endi `UPDATABLE_COLUMNS` allowlist'i bilan cheklangan.
+- **Xavfsizlik**: CORS `allow_origins=["*"]` → aniq lokal originlar
+  (+`CONDUIT_ALLOWED_ORIGINS` env). Tekshirildi: localhost:3000 ruxsat, begona
+  origin sarlavha olmaydi.
+- `conduit doctor` yangi band: "Resurs byudjeti" (limit tugasa agentlar BLOCKED).
+- `conduit demo`: `DEMO_NEEDS_CONFIG` (notion/slack/designer) haqida oldindan
+  ogohlantiradi — soxta PASS yo'q.
+- Jonli demo matritsasi: painter, scout, inspector, sentinel, animator, voice,
+  inst_image, inst_blender, inst_web, editory — PASS; notion/slack/designer —
+  token yo'qligi uchun halol FAIL.
+
+## 2026-12-02: Token yo'q bo'lsa ham foydali natija + scout CAPTCHA aniqligi
+- **Lokal rejimlar** (token shart emas, `synced: false` — hech qachon "yuborildi"
+  deb da'vo qilinmaydi):
+  - `notion_api draft "<sarlavha>" "<matn>"` → `notion_draft_*.md` (import uchun) +
+    `notion_blocks_*.json` (Notion API bloklari formati).
+  - `slack_api draft "#kanal" "<matn>"` → `slack_draft_*.json` payload + `.md`.
+  - `figma_sync "" "<talab>" local` → `figma_spec_*.json` (frames/elementlar/
+    tokens: colors, spacing, radius, typography), o'lcham vazifadan ("1440x900").
+- Demo natijalari (token yo'q): notion PASS 57s, slack PASS 40s, designer PASS 36s.
+- **scout CAPTCHA tuzatildi**: indikatorlar orasida yalang'och "recaptcha" va CSS
+  selektorlari bor edi — "Log in" havolasi bor har qanday sahifa BLOCKED bo'lardi
+  (6 ta noto'g'ri bloklanish). Endi `detect_access_wall()`: faqat haqiqiy vidjet
+  (`.g-recaptcha/#h-captcha/.cf-turnstile/iframe`), recaptcha skripti yoki
+  ko'rinadigan parol maydoni. Bloklanishda sarlavha + matn dalilga qo'shiladi.
+  Tekshirildi: github.com → PASS (avval bloklanardi), 5 yangi test.
+
+## 2026-12-02: Ko'p sahnali video shabloni (`conduit video`)
+- `conduit video "<maqsad>" --scenes N --seconds S [--music fayl] [--transition fade]`:
+  bitta buyruq -> N ta sahna (sculptor, har biri `blender_anim_scene`) -> editor montaji.
+  API: `POST /api/video`, builder: `pipeline.build_video_steps()`.
+- Pipeline artefaktlarni endi BARCHA oldingi qadamlardan yig'adi va har qadamdan
+  keyin `workspaces/_pipelines/<id>/` ga barqaror nusxa oladi — har yangi sculptor
+  vazifasi workspace'ni `history/` ga arxivlaganda kliplar yo'qolmaydi.
+- Zanjir holati: oxirgi qadam FAIL/BLOCKED bo'lsa `status="failed"` (avval doim
+  "completed" edi va CLI muvaffaqiyatsiz montajni muvaffaqiyat deb ko'rsatardi).
+- Real tekshiruv (`pipe_340a92ee`): 2 sahna + fade 0.5s -> `montage.mp4`
+  36 kadr, 24fps, 1280x720, 1.5s, audio bor — 171s, to'liq avtonom.

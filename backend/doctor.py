@@ -159,6 +159,32 @@ def check_tokens() -> List[Check]:
     return res
 
 
+def check_resource_budget() -> Check:
+    """Token/byudjet limiti tugagan bo'lsa agentlar bloklanadi — buni oldindan ayt."""
+    try:
+        import sqlite3
+        db = os.path.join(BACKEND, "conduit.db")
+        con = sqlite3.connect(db, timeout=5)
+        con.row_factory = sqlite3.Row
+        row = con.execute(
+            "SELECT COALESCE(SUM(total_tokens),0) tok, COALESCE(SUM(cost_usd),0) cost FROM resource_ledger"
+        ).fetchone()
+        limits = con.execute("SELECT max_tokens, max_budget_usd FROM resource_settings WHERE id = 1").fetchone()
+        con.close()
+    except Exception as exc:
+        return _check("Resurs byudjeti", False, f"o'qib bo'lmadi: {str(exc)[:60]}", warn_only=True)
+    tokens = int(row["tok"] if row else 0)
+    cost = float(row["cost"] if row else 0.0)
+    max_tokens = int(limits["max_tokens"] if limits else 200000)
+    max_budget = float(limits["max_budget_usd"] if limits else 5.0)
+    detail = f"{tokens:,}/{max_tokens:,} token, ${cost:.2f}/${max_budget:.2f}"
+    exhausted = tokens >= max_tokens or cost >= max_budget
+    if exhausted:
+        return _check("Resurs byudjeti", False,
+                      detail + " — limit tugagan: agentlar BLOCKED bo'ladi (UI: Resurs)")
+    return _check("Resurs byudjeti", True, detail)
+
+
 def run_all_checks() -> List[Check]:
     checks: List[Check] = [check_python(), check_node()]
     checks += check_python_packages()
@@ -167,6 +193,7 @@ def run_all_checks() -> List[Check]:
     checks += [check_engine_connection()]
     checks += check_services()
     checks += [check_database()]
+    checks += [check_resource_budget()]
     checks += check_tokens()
     return checks
 

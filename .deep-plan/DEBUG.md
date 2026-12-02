@@ -265,3 +265,146 @@ o'smaydi).
 `test_no_duplicate_task_completed_when_broadcast_already_sent`.
 Mutatsiya: `if task_id not in TASK_STREAM_COMPLETED:` -> `if True:` bo'lsa
 test yiqiladi va duplikat JSON'ini ko'rsatadi (o'lchangan). Backend 296 passed.
+
+---
+
+## 2026-12-01 — `demo scout` BLOCKED: agy model nomi eskirgan
+
+### Alomat
+`python conduit.py demo scout` -> vazifa 4 soniyada `BLOCKED`, dalil "CLI xato kodi 1".
+Log: `[cli] error: invalid model selection (--model "Gemini 3.8 Flash (Medium)" ...): model Gemini 3.8 Flash (Medium) is not recognized as a known model or custom model in settings`.
+
+### Ildiz sabab
+1. `agents.json` (ustuvor registr) va `config/engine.json` agy uchun model nomini
+   "Gemini 3.8 Flash (Medium/Low)" ga qotirgan; o'rnatilgan agy 1.5.21 katalogida
+   faqat "Gemini 4 Hydrogen (High/XHigh/Medium/Low)" bor — CLI o'z katalogini yangilagan.
+2. `check_model_error` faqat "unrecognized model"/"unrecognized_model" ni taniydi;
+   agy matni "is not recognized as a known model" mos kelmagan. Natijada
+   `model_error` bo'sh qaytgan, zaxira modelga o'tish umuman boshlanmagan va
+   foydalanuvchi "CLI xato kodi 1" degan ma'nosiz dalil ko'rgan.
+
+### Dalil
+- `agy models` -> `gemini-4-hydrogen-medium<TAB>Gemini 4 Hydrogen (Medium)` va h.k.
+- `agy --model "Gemini 3.8 Flash (Medium)"` -> exit 1, yuqoridagi matn.
+- `agy --model gemini-4-hydrogen-low -p "Reply with exactly: OK"` -> `OK`, exit 0.
+- Task log DEBUG: model xatosi matni; undan keyin fallback WARNING yo'q.
+
+### Tuzatish
+- `backend/engine/cli_runner.py`: `check_model_error` ga yangi markerlar
+  ("invalid model selection", "not recognized as a known model", "unknown model",
+  "model not found"); `is_unknown_model_error`, `parse_models_output`,
+  `probe_engine_models`, `pick_discovered_model` qo'shildi. Model xatosi bo'lsa
+  CLI'ning `models_command` chiqishidan amaldagi model olinadi (effort bo'yicha
+  mos variant), uriniladi, keyin config fallback.
+- `agents.json` + `config/engine.json`: agy model -> `gemini-4-hydrogen-medium`,
+  fallback -> `gemini-4-hydrogen-low`, `models_command`: `agy models`.
+
+### Tekshiruv
+- `tests/test_model_error_and_evidence.py`: 16 passed (4 yangi regressiya testi).
+- To'liq backend: 46/46 modul yashil (225.5s).
+- Real E2E: `demo scout` PASS 65s, screenshot 1280x801, 37,033 B
+  (`workspaces/scout/.agent-studio/captures/screenshot_1796133271118.png`).
+
+---
+
+## 2026-12-01 — `python -m voice speak` ruxsat xatosi (loyiha uy papkasidan tashqarida)
+
+### Alomat
+`python -m voice speak "Salom dunyo" --category qiz` ->
+`VoiceAudioError: Yo'l ruxsat etilgan papkadan tashqarida: E:\Conduit_new\voice\output\voice_*.wav`.
+
+### Ildiz sabab
+`VoiceEngine.__init__` standart `allowed_root` sifatida faqat `Path.home()`
+(C:\Users\Kapitan) ni olardi, standart chiqish papkasi esa paket ichida
+(`voice/output`, E: disk). `safe_path` chiqish yo'lini uy papkasidan tashqarida
+deb rad etgan. Repo odatda uy papkasi ostida ochilganda muammo ko'rinmaydi.
+
+### Dalil
+Xato matni to'liq yo'l bilan; `voice doctor` model va onnxruntime OK;
+`agy`/demo bilan aloqasi yo'q. `safe_path` testlari `root=tmp_path` bilan
+o'tardi, chunki ular chegarani aniq beradi.
+
+### Tuzatish
+- `voice/audio.py`: `safe_path` endi bir nechta ruxsat etilgan ildizni qabul
+  qiladi (`str | Path | Iterable[...]`), `read_wav`/`write_wav` ham shunga mos.
+- `voice/engine.py`: standart chegara `(Path.home(), PACKAGE_DIR)` — uy papkasi
+  avvalgidek ruxsat, paket papkasi qo'shildi. Aniq `allowed_root` berilsa,
+  avvalgidek faqat o'sha ishlatiladi.
+
+### Tekshiruv
+- `voice/tests/test_voice_security.py`: 2 yangi test (paket/uy ruxsat, tashqi
+  papka bloklanishi); butun voice to'plami 68 passed (avval 60 passed, 6 skipped).
+- Real: `python -m voice speak "Salom dunyo" --category qiz` -> success,
+  `voice/output/voice_313a1c22f8c2.wav`, 16 kHz, 1.764 s, 56,492 B, backend=onnx,
+  model=uz_female_mms.
+
+---
+
+## 2026-12-01 — 3D (sculptor) sekin va sifatsiz ishlashi
+
+### Alomat
+- `sculptor` aniq vazifada 177.28s ishladi (`task_224ee8f0`), render 640x360.
+- Agent hisobotida "48 samples, 1280x720" deb yozilgan, aslida 16 sample / 50% edi.
+- "3d model yarat" vazifasi 65.92s da shar + halqalardan iborat abstrakt sahna qaytardi (`task_fe35d718`, 800x600).
+- UI/DB `step_durations_json` har doim `{"doer": 0.0, "checker": 0.0}` — 3 daqiqalik ish "0s" ko'rinardi.
+
+### Ildiz sabab
+1. `backend/app_adapter.py: build_blender_headless_script()` agent skriptining OXIRIGA
+   `CYCLES, 16 samples, resolution_percentage=50` qo'shardi. Agent o'z skriptida
+   yozgan 48 sample/1280x720 sozlamalari jimgina bekor qilinardi.
+2. Blender ikki marta render qilardi: agent skripti ichida `bpy.ops.render.render()`
+   va CLI `--render-frame 1`. Qaysi fayl oxirgi qolishi tasodifiy edi (mashina
+   640x360 Cycles, abstrakt sahna 800x600 EEVEE).
+3. Sifat darvozasi faqat "yangi PNG bor"ni tekshirardi; bo'sh/qora kadr, kichik
+   o'lcham yoki poligonsiz model ham PASS olardi. `check_goal` model faylini
+   tekshirmasdi.
+4. Sculptor rolida sifat talablari yo'q edi; noaniq vazifada agent eng sodda
+   primitivlarni tanlardi. Kamera kadrni to'liq qamramasligi ham mumkin edi
+   (1920x1080 mashina kadr chetidan kesilgan).
+5. `backend/engine/cli_runner.py: run_real_agent_loop()` haqiqiy o'lchangan
+   `dur_doer`ni `step_durations.get("doer", 0.0)` bilan 0.0 ga almashtirardi.
+6. Byudjet `max_tokens=200000` deyarli tugagan edi (186418 sarflangan), yangi
+   3D vazifa 15000 token bahosi bilan bloklandi.
+
+### Dalil
+- `task_224ee8f0`: 177.28s; `render_snapshot.png` 640x360; Blenderning o'zi shu
+  sahna uchun 7.5s; agy kod yozishi ~150s.
+- `workspaces/sculptor/evidence/task_224ee8f0_agent_output.txt`: "Cycles (48
+  samples, 1280×720)" — haqiqiy fayl 640x360.
+- `task_fe35d718`: 65.92s, 800x600, shar+halqa.
+- DB: `step_durations_json={"doer":0.0,"checker":0.0}`.
+- EEVEE benchmark: 1280x720 — 8.1s; 1920x1080 — 9.8s (Cycles 16/50 640x360 — 7.5s).
+
+### Tuzatish
+- `app_adapter.py`:
+  - yangi `_blender_quality_profile()`: `preview` = EEVEE/64 sample/min 1280,
+    `final` = Cycles/48 sample/min 1920; env `NEXUS_BLENDER_QUALITY`,
+    `NEXUS_BLENDER_SAMPLES`, `NEXUS_BLENDER_MIN_DIMENSION`.
+  - wrapper agent render chaqiruvlarini no-op qiladi va sahnani BIR MARTA
+    profil bilan render qiladi; `NEXUS_RENDER_META` orqali haqiqiy
+    engine/sample/o'lcham qaytariladi.
+  - kamera/light/world yo'q bo'lsa minimal studiya qo'shiladi; obyekt kadrga
+    sig'masa, kamera o'qlari bo'yicha extents hisoblab avtomatik uzoqlashtiriladi.
+  - `validate_render_image()`: o'lcham >=640x360, fayl >=10KB, stddev/ranglar
+    bo'yicha bo'sh/qora kadrni rad etadi.
+  - `inspect_model_file()` va `_fresh_model_artifacts()`: GLB/GLTF poligon,
+    vertex, material, fayl hajmini qaytaradi.
+  - `execute_blender_headless(..., quality=...)` bitta render, `render`,
+    `validation`, `model_artifacts` maydonlari bilan qaytaradi.
+- `tools.py`: CLI `blender_headless_exec <code> <model> [preview|final]`;
+  `check_goal` endi `render` va `model` dalillarini ham tekshiradi.
+- `subagents/sculptor/role.md`, `inner/doer.md`: aniq geometriya, materiallar,
+  3-point light, kadr, GLB eksport va haqiqiy metama'lumot talablari.
+- `cli_runner.py`: `dur_doer` endi haqiqiy o'lchangan vaqt (retry bilan birga).
+- Byudjet limiti API orqali 200000 -> 1000000 tokenga ko'tarildi (sarflangan
+  tokenlar o'chirilmadi).
+
+### Tekshiruv
+- `pytest tests/test_faza4_adapters_and_sculptor.py` — 16 passed (yangi
+  validate/blank/tiny/final profil testlari bilan).
+- To'liq backend: 46/46 modul yashil, 260.3s.
+- `task_30ce4b20`: 92.05s, 1920x1080 BLENDER_EEVEE, kadr avtomatik tuzatilgan,
+  GLB 130,860 B / 56 mesh; agent hisoboti haqiqiy metaga mos.
+- `task_9bfebc25` ("3d model yarat"): 84.47s, 1920x1080, ko'k mashina + 58,232 B
+  GLB; avvalgi 800x600 abstrakt shar o'rniga.
+- To'g'ridan-to'g'ri tool benchmark: 1920x1080 EEVEE render 9.77s, validation OK.

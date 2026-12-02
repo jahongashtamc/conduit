@@ -239,11 +239,20 @@ async def run_scout_task(task_id: str, prompt: str, ws_broadcast=None, wait_for_
         nav_res = await browser.navigate(target_url)
 
         if nav_res.get("blocked"):
-            # Odam kerak
+            # Odam kerak — lekin bloklanishdan oldin olingan sarlavha/matn
+            # ham dalil sifatida saqlanadi (foydalanuvchiga bo'sh xabar ketmasin).
             blocked_msg = nav_res.get("reason", "BLOCKED: CAPTCHA yoki Login aniqlandi.")
+            partial_title = (nav_res.get("title") or "").strip()
+            partial_text = (nav_res.get("text") or "").strip()
+            evidence_parts = [blocked_msg]
+            if partial_title:
+                evidence_parts.append(f"Sahifa sarlavhasi: {partial_title}")
+            if partial_text:
+                evidence_parts.append(f"Sahifa matni (boshlanishi): {partial_text[:300]}")
+            evidence_text = "\n".join(evidence_parts)
             await log(blocked_msg, level="WARNING")
-            await notify_step("doer", "BLOCKED", output=blocked_msg, evidence="Inson aralashuvi talab etiladi (odam kerak).")
-            database.update_task_step(task_id, "completed", "BLOCKED", evidence=blocked_msg)
+            await notify_step("doer", "BLOCKED", output=blocked_msg, evidence=evidence_text)
+            database.update_task_step(task_id, "completed", "BLOCKED", evidence=evidence_text)
             return
 
         if not nav_res.get("success"):

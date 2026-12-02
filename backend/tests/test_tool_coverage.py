@@ -23,12 +23,10 @@ AGENTS = [
     "inst_blender", "inst_video", "inst_image", "inst_web", "inst_figma",
 ]
 
-IMPLEMENTED_TOOLS = {
-    "screenshot", "interact_web", "run_process", "get_logs", "check_goal",
-    "blender_headless_exec", "runscript", "figma_sync",
-    "gen_image", "video_render", "anim_render", "notion_api", "slack_api",
-    "web_search",
-}
+# Amalga oshirilgan toollar ro'yxati `tools.TOOL_SPECS` dan olinadi — qo'lda
+# yozilgan ro'yxat yangi tool qo'shilganda eskirib, test soxta FAIL berardi.
+IMPLEMENTED_TOOLS = {spec[0] for spec in tools.TOOL_SPECS}
+IMPLEMENTED_TOOLS |= {alias for spec in tools.TOOL_SPECS for alias in spec[1]}
 
 
 class ToolCoverageTest(unittest.TestCase):

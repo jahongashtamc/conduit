@@ -1,34 +1,27 @@
 # Designer Doer
 
-Bajarish qadamlari:
+1. Token bormi — tekshir: `echo %FIGMA_TOKEN%` (bo'sh bo'lsa lokal rejim).
 
-1. Buyruqni ishga tushir:
+2. **Lokal rejim (token yo'q)**: dizayn spec yarat.
 
    ```bash
-   python tools.py figma_sync "<file_key>" "<talab tavsifi>"
+   python tools.py figma_sync "" "<talab tavsifi>" local
    ```
 
-   `file_key` bo'sh bo'lsa ham ishlaydi (foydalanuvchining Figma fayllarini qidiradi).
+   Misol: `figma_sync "" "Login sahifasi 1440x900, ko'k va oq ranglar, 2 karta" local`
 
-2. Chiqish JSON'ini o'qi. Maydonlar:
-   - `success: true` → `colors` (palitra), `typography` (matn stillari),
-     `components` (komponentlar), `spec_path` (saqlangan JSON).
-   - `configured: false` → token yo'q.
-   - `success: false` → `error` maydonidagi sabab.
+   Qaytadi: `spec_path` (JSON), `frames`, `tokens`, `synced: false`.
+   JSON ichida: `frames[].elements[]` (type/x/y/width/height/fill),
+   `tokens.colors/spacing/radius/typography`.
 
-3. Token yo'q bo'lsa (eng ko'p uchraydigan holat):
+3. **API rejimi (token + file key bor)**:
 
-   ```json
-   {"success": false, "status": "needs_config",
-    "error": "FIGMA_TOKEN topilmadi..."}
+   ```bash
+   python tools.py figma_sync "<file_key>" "<talab>"
    ```
 
-   Bu holda **PASS berma**. Foydalanuvchiga aniq ayt:
-   "Figma → Settings → Security → Personal access tokens → Generate new token,
-   keyin `FIGMA_TOKEN` muhit o'zgaruvchisiga qo'ying."
+4. Tekshir: `spec_path` mavjud, hajmi > 200 bayt, `frames >= 1`, `tokens >= 3`.
 
-4. Token bor bo'lsa — ranglar va tipografiyani `workspaces/designer/` ichiga JSON
-   sifatida saqla va foydalanuvchiga qisqa hisobot ber.
+5. Dalil bilan yakunla: `VERDICT: PASS ...` — `spec_path` va `synced` holati bilan.
 
-TAQIQLANGAN: token yo'qligida soxta rang/komponent yozish; Figma MCP toollarini
-chaqirish (faqat `tools.py figma_sync` ruxsat etilgan).
+TAQIQLANGAN: token yo'qligida "Figma'ga yuklandi" deyish; soxta frame/token yozish.

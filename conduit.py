@@ -444,23 +444,55 @@ def cmd_doctor(args):
 DEMO_TASKS = {
     "scout":     "Open https://example.com and take a screenshot",
     "sculptor":  "Blender'da oddiy 3d kub modelini yarat va render ol",
-    "designer":  "Figma spec va dizayn tokenlarini sinxronizatsiya qil",
+    "designer":  "Login sahifasi uchun dizayn spec yarat: 1440x900, ko'k va oq ranglar (token bo'lmasa local)",
     "animator":  "Oddiy keyframe animatsiya yarat",
     "editor":    "3 soniyalik intro video klip yarat",
     "painter":   "Rangli tekstura pattern yarat",
     "inspector": "Tizim salomatligini tekshir (health probe)",
-    "sentinel":  "Loyiha xavfsizlik tekshiruvini o'tkaz",
-    "notion":    "Notion integratsiyasini tekshir",
-    "slack":     "Slack integratsiyasini tekshir",
+    "sentinel":  "Loyiha ildizini xavfsizlik skaneridan o'tkaz (security_scan) va topilmalarni tasdiqla",
+    "notion":    "Notion uchun \"Sprint rejasi\" hujjat qoralamasini yarat (token bo'lmasa lokal qoralama)",
+    "slack":     "Slack uchun #general kanaliga loyiha holati xabarini tayyorla (token bo'lmasa lokal qoralama)",
     "superagent":"Oddiy MVP: salom dunyo veb-sahifasi yarat",
+    # Instrument agentlari: LLM'siz, demosi bir necha sekundda tugaydi.
+    "inst_image":   "640x480 png rasm yarat: qizil doira",
+    "inst_blender": "Blender'da sfera render qil (preview)",
+    "inst_web":     "https://example.com sahifasini ochib tekshir",
+    "voice":        "Salom, bu Conduit ovoz sinovi",
+}
+
+# Demosi tashqi resurs talab qiladigan agentlar (kirish klipi yo'q / token yo'q):
+# ular uchun demo ataylab berilmaydi — soxta PASS o'rniga halol FAIL chiqadi.
+# Demosi ishlashi uchun token/sozlama talab qiladigan agentlar. Sozlanmagan
+# bo'lsa demo baribir ishlaydi, lekin halol FAIL qaytaradi (soxta PASS yo'q).
+DEMO_NEEDS_CONFIG = {
+    "notion": "NOTION_TOKEN",
+    "slack": "SLACK_BOT_TOKEN",
+    "designer": "FIGMA_TOKEN",
+}
+
+DEMO_TASKS_WITHOUT_EXTERNAL_DEMO = {
+    "inst_video": "kirish video klipi kerak (foydalanuvchi faylini talab qiladi)",
+    "inst_figma": "FIGMA_TOKEN talab qiladi",
 }
 
 def cmd_demo(args):
     """Bir agentga tayyor demo vazifa beradi va natijani kutadi."""
     agent = (args.agent or "scout").lower()
     if agent not in DEMO_TASKS:
-        print(f"\033[31m[XATO]\033[0m '{agent}' demo yo'q. Mavjudlar: {', '.join(DEMO_TASKS)}", file=sys.stderr)
+        reason = DEMO_TASKS_WITHOUT_EXTERNAL_DEMO.get(agent)
+        suffix = f" ({reason})" if reason else ""
+        print(
+            f"\033[31m[XATO]\033[0m '{agent}' demo yo'q{suffix}. "
+            f"Mavjudlar: {', '.join(DEMO_TASKS)}",
+            file=sys.stderr,
+        )
         sys.exit(1)
+    needed = DEMO_NEEDS_CONFIG.get(agent)
+    if needed:
+        print(
+            f"[33m[ESLATMA][0m bu demo {needed} bilan to'liq ishlaydi; "
+            "sozlanmagan bo'lsa lokal qoralama/spec yaratiladi (synced: false).",
+        )
     prompt = DEMO_TASKS[agent]
     print(f"\033[36m[DEMO]\033[0m {agent}: {prompt}")
     res = _request("/api/tasks", method="POST", data={"prompt": prompt, "target_agent": agent})
@@ -494,7 +526,55 @@ def cmd_demo(args):
     print("\033[31m[TIMEOUT]\033[0m 600s.", file=sys.stderr)
     sys.exit(1)
 
+def cmd_video(args):
+    """Bitta maqsad -> N sahna (3D render) -> montaj. Avtonom video."""
+    goal = " ".join(args.goal).strip()
+    if not goal:
+        print("[31m[XATO][0m Maqsad bo'sh: conduit video \"qizil mashina\"", file=sys.stderr)
+        sys.exit(1)
+    payload = {
+        "goal": goal,
+        "scenes": args.scenes,
+        "seconds": args.seconds,
+        "music": args.music or "",
+        "transition": args.transition,
+        "transition_seconds": args.transition_seconds,
+    }
+    print(f"[36m[VIDEO][0m {goal} | sahnalar={args.scenes} | {args.seconds}s | o'tish={args.transition}")
+    res = _request("/api/video", method="POST", data=payload)
+    pid = res.get("pipeline_id")
+    if not pid:
+        print("[31m[XATO][0m Zanjir yaratilmadi.", file=sys.stderr)
+        sys.exit(1)
+    print(f"[32m[ZANJIR][0m {pid} — {len(res.get('steps', []))} qadam kutilmoqda...")
+
+    import time as _t
+    start = _t.time()
+    last = None
+    while _t.time() - start < 1800:
+        _t.sleep(5)
+        pipe = _request(f"/api/pipeline/{pid}", raise_on_error=False)
+        status = pipe.get("status", "")
+        step = pipe.get("current_step", 0)
+        if (status, step) != last:
+            last = (status, step)
+            print(f"  [90mqadam {step + 1}/{len(pipe.get('steps', []))} — {status} "
+                  f"({round(_t.time() - start)}s)[0m")
+        if status in ("completed", "failed") or str(status).startswith(("stopped_at", "error_at")):
+            task_ids = pipe.get("task_ids") or []
+            final = _request(f"/api/tasks/{task_ids[-1]}", raise_on_error=False).get("task", {}) if task_ids else {}
+            ok = status == "completed" and (final.get("status") or "").upper() == "PASS"
+            colour = "[32m" if ok else "[31m"
+            print(f"  {colour}[{status.upper()}][0m {round(_t.time() - start)}s")
+            if final.get("evidence"):
+                print(f"     Dalil: {str(final['evidence'])[:160]}")
+            sys.exit(0 if ok else 1)
+    print("[31m[TIMEOUT][0m 1800s.", file=sys.stderr)
+    sys.exit(1)
+
+
 def main():
+
     if sys.platform == "win32":
         try:
             sys.stdout.reconfigure(encoding="utf-8")
@@ -550,6 +630,16 @@ def main():
     p_demo = subparsers.add_parser("demo", help="Agentga tayyor demo vazifa berish va natijani ko'rish")
     p_demo.add_argument("agent", nargs="?", default="scout", help="Agent nomi (scout, painter, editor...)")
     p_demo.set_defaults(func=cmd_demo)
+
+    # video: bitta maqsad -> N sahna 3D render -> montaj (avtonom)
+    p_video = subparsers.add_parser("video", help="Bitta maqsaddan ko'p sahnali video yasash (3D render + montaj)")
+    p_video.add_argument("goal", nargs="+", help="Video mazmuni, masalan: qizil sport mashina")
+    p_video.add_argument("--scenes", type=int, default=3, help="Sahnalar soni (1-5)")
+    p_video.add_argument("--seconds", type=float, default=2.0, help="Har klip davomiyligi (sekund)")
+    p_video.add_argument("--music", default="", help="Musiqa fayli yo'li (ixtiyoriy)")
+    p_video.add_argument("--transition", default="fade", help="O'tish turi: fade, dissolve, wipeleft...")
+    p_video.add_argument("--transition-seconds", type=float, default=0.5, dest="transition_seconds")
+    p_video.set_defaults(func=cmd_video)
 
     # result
     p_res = subparsers.add_parser("result", help="Vazifa natijasi: dalil + chiqqan artefakt fayllar yo'li")

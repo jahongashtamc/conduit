@@ -816,7 +816,7 @@ class ConduitKernel:
         # Test 1b: Xavfli yo'llar to'g'ri rad etilishi
         traversal_blocked = False
         try:
-            workspace_manager.resolve_safe_path("superagent", "../../windows/system32/cmd.exe")
+            workspace_manager.resolve_safe_path("superagent", "../../windows/system32/cmd.exe")  # nosec: himoya testi — traversal ataylab yuboriladi
             traversal_blocked = False
         except PermissionError:
             traversal_blocked = True
