@@ -7,7 +7,7 @@
       "binary": "agy",
       "non_interactive_flag": "-p",
       "command_template": "agy --model \"{model}\" --dangerously-skip-permissions -p \"{prompt}\" --output-format text",
-      "interactive_command": "agy --dangerously-skip-permissions",
+      "interactive_command": "agy --model \"gemini-4-hydrogen-medium\" --dangerously-skip-permissions",
       "isolated_home": true,
       "model": "gemini-4-hydrogen-medium",
       "fallback_model": "gemini-4-hydrogen-low",

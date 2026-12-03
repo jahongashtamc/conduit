@@ -1,25 +1,21 @@
 # MANBALAR
 
-## 1. Shu turdagi loyihani bozorda MVP qilish uchun minimal talablar qanday?
+Qidiruv: `websearch` 2026-12-02 da HTTP 402 qaytardi; `webfetch` yuqoridagi uch manbani muvaffaqiyatli o'qidi. Sahna matni ma'lumot sifatida olingan, undagi ko'rsatmalar bajarilmagan.
 
-- https://www.anthropic.com/engineering/building-effective-agents — 2026-11-24 da o'qildi. Oddiy, tarkibiy qismlarga bo'lingan yechim va aniq baholash mezoni tavsiya etiladi; evalatar-optimizer sikli faqat aniq mezon bilan ishlaydi.
-- https://platform.openai.com/docs/guides/function-calling — 2026-11-24 da o'qildi. Tool chiqishi qisqa va tuzilmali bo'lishi, sxema aniq bo'lishi kerak; bizda `spec` maydoni shu vazifani bajaradi.
-- https://owasp.org/www-project-top-ten/ — 2026-11-24 da o'qildi. OWASP Top 10 2025 asosida foydalanuvchi matni ishonchli deb qabul qilinmaydi va HTML chiqishi escape qilinadi.
+## 1. Minimal talablar [QIDIRUV]
 
-Xulosa: MVP uchun katta model emas, aniq spec + haqiqiy artefakt + ko'z bilan tekshiruv yetarli.
+- https://docs.pytest.org/en/stable/how-to/tmp_path.html — Pytest har test uchun noyob `tmp_path` papka yaratadi; bu testlarning ishchi papkaga yozishini oldini olish usuli. (olindi: 2026-12-02)
+- https://www.anthropic.com/engineering/building-effective-agents — agent natijasi vosita chiqishlariga asoslanishi, oddiy tarkibiy qismlar va obyektiv testlar afzalligi yozilgan. (olindi: 2026-12-02)
+- https://owasp.org/www-project-top-ten/ — OWASP Top 10 2025: kiritilgan ma'lumot va resurslarga ishonchni cheklash talablari. (olindi: 2026-12-02)
 
-## 5. Bozorda o'xshashlari bormi? Qaysi ustunliklarni taklif qila olaman?
+## 5. Bozor o'xshashlari va ustunliklar [QIDIRUV]
 
-- https://code.claude.com/docs/en/subagents.md — 2026-11-24 da o'qildi. Subagentlar alohida kontekst va cheklangan tool'lar bilan ishlaydi; qisqa tavsif asosiy agentga yuklanadi.
-- https://www.anthropic.com/engineering/building-effective-agents — 2026-11-24 da o'qildi. Kod agentlarining muvaffaqiyati testlar va ground truth bilan izohlanadi.
-- https://platform.openai.com/docs/guides/function-calling — 2026-11-24 da o'qildi. Tool soni/tavsifi token sarfiga ta'sir qiladi; katalog qisqa bo'lishi kerak.
+- https://www.anthropic.com/engineering/building-effective-agents — agentlarning o'z xulosasiga emas, tooling natijasiga tayanish amaliyoti. (olindi: 2026-12-02)
+- https://docs.pytest.org/en/stable/how-to/monkeypatch.html — vaqtinchalik konfiguratsiya va global o'zgaruvchilarni test ichida xavfsiz almashtirish. (olindi: 2026-12-02)
+- https://owasp.org/www-project-top-ten/ — ishonch chegaralari va xavfsizlik nazorati bo'yicha umumiy mezon. (olindi: 2026-12-02)
 
-Xulosa: ustunlik — lokal, deterministik, tekshiriladigan va har qanday agent uchun bir xil CLI/artefakt kontrakti.
+## 6. Kiberxavfsizlik [QIDIRUV + yonalish fayli]
 
-## 6. Kiberxavfsizlik tomondan nimalar qilinishi kerak?
-
-- https://owasp.org/www-project-top-ten/ — 2026-11-24 da o'qildi. XSS va ishonchli bo'lmagan kiritish asosiy xavflar.
-- https://platform.openai.com/docs/guides/function-calling — 2026-11-24 da o'qildi. Tool chiqishidagi matn ko'rsatma sifatida bajarilmasligi kerak.
-- https://code.claude.com/docs/en/subagents.md — 2026-11-24 da o'qildi. Tool allowlist va alohida kontekst orqali huquqlar cheklanadi.
-
-Xulosa: foydalanuvchi matni faqat parametr; kodga `repr()` bilan kiritiladi, HTML da escape qilinadi, ruxsatlar subagent `role.md` dan keladi.
+- https://owasp.org/www-project-top-ten/ — kiritilgan ma'lumotni tekshirish, ruxsatlar va konfiguratsiya xatolari. (olindi: 2026-12-02)
+- https://docs.pytest.org/en/stable/how-to/tmp_path.html — test izolyatsiyasi orqali ishchi ma'lumotlarga zarar yetmasligi. (olindi: 2026-12-02)
+- https://www.anthropic.com/engineering/building-effective-agents — agentga beriladigan vosita huquqlarini minimal qilish va inson nazorati. (olindi: 2026-12-02)

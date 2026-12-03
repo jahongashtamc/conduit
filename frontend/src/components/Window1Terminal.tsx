@@ -164,8 +164,8 @@ export const Window1Terminal: React.FC<Window1TerminalProps> = ({ lang }) => {
         if (isDisposed) return;
         setTermStatus('connecting');
 
-        const host = window.location.hostname || '127.0.0.1';
-        const wsUrl = `ws://${host}:8000/ws/terminal`;
+        const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const wsUrl = `${wsProtocol}//${window.location.host}/ws/terminal`;
         const ws = new WebSocket(wsUrl);
         wsRef.current = ws;
 
@@ -314,7 +314,7 @@ export const Window1Terminal: React.FC<Window1TerminalProps> = ({ lang }) => {
           <span
             title={
               termStatus === 'connected'
-                ? 'Terminal: Ulangan (127.0.0.1:8000)'
+                ? 'Terminal: Ulangan (WebSocket)'
                 : termStatus === 'connecting'
                 ? `Qayta ulanmoqda (${retrySeconds}s)...`
                 : 'Ulanish uzildi'

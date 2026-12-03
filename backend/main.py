@@ -12,10 +12,11 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Resp
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import database
 import apps_manager
+import evidence_gate
 import subagent_scanner
 import manager_router
 import workspace_manager
@@ -111,6 +112,8 @@ async def lifespan(app: FastAPI):
         purged = database.purge_test_tasks()
         if purged:
             print(f"[startup] {purged} ta pytest test-vazifasi tozalandi.")
+        if database.repair_invalid_resource_limits():
+            print("[startup] Nol/manfiy resurs limiti xavfsiz standartga qaytarildi.")
         orphaned = database.reconcile_orphaned_tasks()
         if orphaned:
             print(f"[startup] {orphaned} ta osilib qolgan vazifa BLOCKED ga o'tkazildi.")
@@ -691,8 +694,8 @@ class SkillTestRequest(BaseModel):
     test_prompt: str
 
 class ResourceLimitRequest(BaseModel):
-    max_budget_usd: float
-    max_tokens: int
+    max_budget_usd: float = Field(gt=0)
+    max_tokens: int = Field(gt=0)
 
 @app.get("/api/skills")
 def get_skills_endpoint():
@@ -748,14 +751,22 @@ async def test_skill_endpoint(skill_id: str, req: SkillTestRequest):
         raise HTTPException(status_code=404, detail="Skill topilmadi")
     targets = skill.get("target_subagents", ["*"])
     target = targets[0] if targets and targets[0] != "*" else "scout"
+    gate = evidence_gate.finalize_task(
+        f"skilltest_{uuid.uuid4().hex[:12]}", "PASS",
+        {
+            "evidence": f"Skill '{skill['name']}' instruksiyasi '{target}' agentiga yuborildi.",
+            "captured_at": time.time(),
+        },
+        req.test_prompt, workspace_manager.get_workspace_path(target),
+    )
     return {
-        "success": True,
+        "success": gate["status"] == "PASS",
         "skill_id": skill_id,
         "skill_name": skill["name"],
         "tested_with_agent": target,
         "prompt_evaluated": f"[{skill['name']}] Ko'rsatma: {skill['prompt_template']} | Kiruvchi: {req.test_prompt}",
-        "status": "PASS",
-        "result_preview": f"Skill muvaffaqiyatli sinovdan o'tdi: '{target}' agentiga instruksiya yuborildi va buyruq bajarilishga tayyor."
+        "status": gate["status"],
+        "result_preview": gate["evidence"]
     }
 
 @app.post("/api/skills/from-task/{task_id}")
@@ -1582,8 +1593,16 @@ async def _task_preview_frame(task_id: str) -> Optional[dict]:
         img.thumbnail((1280, 1280))
         buf = io.BytesIO()
         img.convert("RGB").save(buf, "JPEG", quality=70)
-        rel = os.path.relpath(best[1], os.path.dirname(__file__)).replace(os.sep, "/")
-        return {"source": "artifact", "mime": "image/jpeg", "path": "/" + rel,
+        try:
+            rel = os.path.relpath(best[1], os.path.dirname(__file__)).replace(os.sep, "/")
+            url_path = "/" + rel
+        except ValueError:
+            # Workspace boshqa diskda bo'lishi mumkin (masalan, loyiha E:,
+            # test vaqtinchalik papkasi C:). Relativ yo'l o'rniga mutlaq
+            # normallashtirilgan yo'lni beramiz; kadrning o'zi base64 bilan
+            # keladi, shuning uchun preview ishlashda davom etadi.
+            url_path = best[1].replace(os.sep, "/")
+        return {"source": "artifact", "mime": "image/jpeg", "path": url_path,
                 "data": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()}
     except Exception as exc:
         print(f"[live_scene] artefakt kadri tayyorlanmadi ({task_id}): {exc}")

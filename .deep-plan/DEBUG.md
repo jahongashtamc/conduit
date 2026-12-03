@@ -408,3 +408,152 @@ o'tardi, chunki ular chegarani aniq beradi.
 - `task_9bfebc25` ("3d model yarat"): 84.47s, 1920x1080, ko'k mashina + 58,232 B
   GLB; avvalgi 800x600 abstrakt shar o'rniga.
 - To'g'ridan-to'g'ri tool benchmark: 1920x1080 EEVEE render 9.77s, validation OK.
+
+## 12. 2026-12-03 — PASS matniga ishonish, testlarning ishlab chiqarish papkasiga yozishi
+
+Alomat: task_c444c18b PASS yozuvi bilan tugadi, ammo render oddiy kub va GLB yo'q edi.
+Ildiz sabab: PASS agent VERDICT matnidan tekshiruvsiz yozilardi; testlar ishchi papka va DB ga yozardi.
+Dalil: GLB history/20261201-204231_task_2462744b da, render esa test tomonidan ustiga yozilgan.
+Tuzatish: evidence_gate.finalize_task barcha PASS yo'llarida, isolated_runtime fixture, arxiv nusxa va hash.
+Tekshiruv: 54/54 backend, 10 evidence test, real E2E task_073a21dd PASS.
+
+### Alomat
+`task_c444c18b` (humanoid robot) PASS va "201808 B, 60 mesh, 5232 poligon"
+dalili bilan tugadi, ammo keyinroq `workspaces/sculptor/render_snapshot.png`
+ichida faqat oddiy kub ko'rindi, workspace ildizida GLB yo'q edi.
+
+### Ildiz sabab
+Yakuniy holat agentning oxirgi `VERDICT: PASS <matn>` qatoridan olinib, hech
+qanday disk/fayl tekshiruvisiz DB va efirga yozilardi; shuningdek testlar
+`app_adapter.WORKSPACES_ROOT` va haqiqiy `backend/conduit.db` ga yozardi.
+Qo'shimcha PASS yo'lari (`brain.py`, `kernel.py`, `scout_executor.py`,
+`inspector_executor.py`, `main.py`) ham xuddi shu nazoratsiz yo'nalishda edi.
+`history/` artefaktlari joriy dalil sifatida qabul qilinishi mumkin edi.
+
+### Dalil
+- `workspaces/sculptor/history/20261201-204231_task_2462744b/humanoid_robot.glb`
+  mavjud: 201,808 B, 60 mesh, 5,232 poligon — demak agent yolg'on gapirmagan,
+  dalil keyingi vazifaning `history/` iga ko'chirilgan.
+- `render_snapshot.png` 1,174,909 B va `test_cube_render.png` bilan bir xil —
+  test tomonidan oddiy kub bilan ustiga yozilgan (mtime 10:18).
+- `cli_runner.py` eski 1213–1227 qatorlari: `evidence = f"PASS: {verdict_detail}"`
+  hech qanday `os.path.isfile` tekshiruvisiz.
+- `conftest.py` `resource_state_backup` haqiqiy DB dan `DELETE FROM resource_ledger`
+  bajarar, `restore_generated_data_files` foydalanuvchi fayllarini jim qaytarardi.
+
+### Tuzatish
+- `backend/evidence_gate.py`: yagona `finalize_task` darvozasi; 3D uchun render
+  va GLB majburiy, `st_mtime_ns` + server `.start` markeri, sha256, test-fixture
+  hash qora ro'yxati, `history/` rad etish, whitelist va symlink nazorati;
+  tasdiqlangan nusxalar `evidence/<task_id>/` ga nusxalanib, hisobot va yangi
+  dalil matni DB ga yoziladi. `NEEDS_INSPECTION` hech qachon PASS bo'lmaydi.
+- Barcha yakuniy PASS yozuvlari (`cli_runner` 2 yo'l, `brain`, `kernel`, `scout`,
+  `inspector`, `main`) shu darvozadan o'tadi; `backend/scripts/audit_evidence.py`
+  eski yozuvlarni o'zgartirmay hisobot qiladi.
+- `conftest.py` da bitta `isolated_runtime` autouse fixture barcha yoziladigan
+  ildizlarni (DB, workspace, screenshots, memory, research, live server DB)
+  vaqtinchalik papkaga o'tkazadi; snapshot-restore olib tashlandi.
+- `workspace_manager.py`: agent ID whitelist, symlink rad etish, arxivlashda
+  uuid + `copy2` + hash solishtirish va foydalanuvchiga ko'rinadigan
+  "ko'chirildi, o'chirilmadi" xabari.
+- `app_adapter.py`: `Image.MAX_IMAGE_PIXELS`, render hajm chegarasi, GLB
+  `json_len <= 1MB` va kesilgan chunk nazorati; `tools.py` vaqt nazorati
+  marker `st_mtime_ns` ga o'tkazildi.
+
+### Tekshiruv
+- Yangi regressiya testlari `tests/test_evidence_gate.py` (8) va
+  `tests/test_test_isolation.py` (4): tuzatishdan oldin kamida 3 tasi yiqilar
+  edi (faylsiz PASS, history artefakt, eski kub); hozir 30/30 yashil.
+- `pytest tests/test_faza4_adapters_and_sculptor.py` — 16 passed, 25.1s.
+- To'liq backend natijasi va real E2E `TEST.md` 12-bo'limida keltiriladi.
+
+## 13. 2026-12-03 — model dalili sifatida render PNG qabul qilinishi
+
+Alomat: task_7c5254c3 reportida model o'rniga render_snapshot.png ko'rindi.
+Ildiz sabab: candidate_paths kengaytmani filtrlamagan, PNG GLB dan oldin tanlangan.
+Dalil: report.json model.source=render_snapshot.png, model.png 1,916,687 B, haqiqiy GLB 123,980 B.
+Tuzatish: MODEL_EXTS/RENDER_EXTS ajratildi, inspect kengaytmani qayta tekshiradi, GLB poligon talabi.
+Tekshiruv: 10 evidence test, task_073a21dd model.glb 90,788 B / 3,786 poligon, 54/54 backend.
+
+### Alomat
+Yangi darvoza bilan `task_7c5254c3` (qush uyasi) PASS bo'ldi, lekin
+`report.json` da `model.png` va `model_validation.path = render_snapshot.png`
+ko'rindi: model tekshiruvi render rasmini model deb qabul qilgan.
+
+### Ildiz sabab
+`evidence_gate._candidate_paths` barcha kengaytmalarni bir xil qabul qilardi;
+agent matnida `render_snapshot.png` `birdhouse.glb` dan oldin turgani uchun
+`inspect("model")` birinchi PNG ni tanlagan. `inspect_model_file` esa PNG
+uchun `triangles=0` qaytargan, ammo GLB tekshiruvi shart emas edi.
+
+### Dalil
+`report.json` da `artifacts.model.source = render_snapshot.png`, `model.png`
+nusxasi va `model_validation.size = 1916687`; haqiqiy `birdhouse.glb`
+(123,980 B) workspace ildizida mavjud edi. Bu — haqiqiy GLB borligiga
+qaramay, noto'g'ri faylni tasdiqlagan false PASS.
+
+### Tuzatish
+`MODEL_EXTS` va `RENDER_EXTS` ajratildi; `_candidate_paths(..., extensions)`
+dict va matn dalillarini kengaytma bo'yicha filtrlaydi; `inspect(kind, keys,
+extensions)` tanlangan fayl kengaytmasini qayta tekshiradi; model faqat
+`.glb/.gltf` va `triangles > 0` bo'lsa qabul qilinadi; `MODEL_KEYS` ga
+`output_model` qo'shildi. `test_evidence_gate.py` ga PNG-birinchi, GLB-ikkinchi
+matn dalili uchun regressiya testi qo'shildi. `cli_runner` birinchi PASS
+yo'li `claim` sifatida har doim `"PASS"` uzatadi, agent matni esa evidence
+bo'lib qoladi; 3D bo'lmagan vazifalarda URL screenshot disk artefakti
+sifatida tekshirilmaydi.
+
+### Tekshiruv
+- `pytest tests/test_evidence_gate.py -q` — 10 passed, 4.39s.
+- To'liq backend: 54/54 modul yashil, 277.2s.
+- `task_073a21dd` (qizil olma, yangi kod): PASS 78.61s; evidence papkasida
+  `.start`, `render.png` 2,019,365 B (1920x1080), `model.glb` 90,788 B
+  (6 mesh, 3,786 poligon, 2,063 vertex, 5 material), `report.json`; DB dalili
+  shu papkaga ishora qiladi.
+- `python backend/scripts/audit_evidence.py`: `task_c444c18b` alohida
+  "ESKI HODISA" sifatida ko'rsatildi; 108 PASS dan 1 tasi tasdiqlangan,
+  107 tasi eski/tekshirilmagan deb belgilandi.
+
+## 14. 2026-12-03 — brauzer paneli va terminal ulanishi
+
+Alomat: foydalanuvchi brauzerdan studiyaga ulanayotganda terminal va jonli brauzer paneli ishlamadi; 3000 va 8000 portlarida hech kim tinglamasdi, `/api/browser/navigate` esa `playwright module missing` qaytardi.
+Ildiz sabab: xizmatlar oldingi tekshiruvdan keyin to'xtatilgan va qayta ishga tushirilmagan; qo'shimcha ravishda `backend/package.json` da `playwright` e'lon qilingan bo'lsa-da, `backend/node_modules` o'rnatilmagan edi. Python Playwright Node helper'ning `require('playwright')` talabini qondirmaydi. Interaktiv `agy` buyrug'i modelni aniq bermasdi va eski Gemini 3.8 Flash nomini ishlatib ogohlantirish chiqarardi.
+Dalil: `Get-NetTCPConnection` 3000/8000 bo'sh; `/api/browser/navigate` javobi `playwright module missing ... live_browser_helper.cjs`; `backend/node_modules/playwright` papkasi yo'q edi. `npm install` dan keyin `playwright@1.65.0` o'rnatildi, navigate `success:true` va `Example Domain` qaytardi, `/api/browser/frame` HTTP 200 `image/jpeg` 43,237 B. Terminal WS `ONLINE // 127.0.0.1:8000` ko'rsatdi, PTY yopilib qayta ochilganda `echo TERMINAL_OK` chiqdi. agy PTY satri endi `Gemini 4 Hydrogen · medium`.
+Tuzatish: `backend` papkasida `npm install --no-audit --no-fund` bajarildi; `backend/doctor.py` Node Playwright papkasini ham tekshiradi va yo'q bo'lsa aniq `npm install` maslahatini beradi; `agents.json` va `config/engine.json` da agy `interactive_command` ga `--model "gemini-4-hydrogen-medium"` qo'shildi; `test_model_error_and_evidence.py` interaktiv modelni qo'riqlaydi. Backend va frontend qayta ishga tushirildi.
+Tekshiruv: `pytest tests/test_doctor.py tests/test_studio_regressions.py tests/test_model_error_and_evidence.py -q` — 20 passed; to'liq backend — 54/54 modul yashil, 277.2s; `conduit.py doctor` — `Playwright Python + Node playwright, chromium tayyor`, 0 FAIL; brauzer panelida `Example Domain` kadri va terminalda `TERMINAL_OK` haqiqiy ko'rildi.
+
+## 15. 2026-12-03 — LAN IP orqali terminal va live WebSocket
+
+Alomat: `localhost:3000` da terminal ulansa ham, boshqa qurilma yoki `http://26.162.173.173:3000` orqali ochilganda terminal va live yangilanish WebSocket'i ulanmasdi.
+Ildiz sabab: frontend `ws://${window.location.hostname}:8000/ws/...` manzilini hardcode qilardi; backend esa faqat `127.0.0.1:8000` ni tinglaydi. Next.js `/api` ni proxy qilsa-da, `/ws` uchun proxy yo'q edi, shuning uchun LAN client o'zining `IP:8000` manziliga urinib, ulana olmasdi.
+Dalil: eski `Window1Terminal.tsx:167-168` va `page.tsx:282` da `:8000` hardcode; backend `--host 127.0.0.1`; Next.js rewrite ro'yxatida faqat `/api` va `/static` bor edi. `ws://localhost:3000/ws/terminal` Next rewrite qo'shilgach `opened:true` qaytardi; LAN tabda ham `opened:true`, `/api/health` 200 va live WS `opened:true`.
+Tuzatish: `frontend/next.config.js` ga `/ws/:path* -> http://127.0.0.1:8000/ws/:path*` rewrite qo'shildi; `Window1Terminal.tsx` va `page.tsx` same-origin `ws(s)://${location.host}/ws/...` ishlatadi; `DesktopStatusBar` endi hardcoded 127.0.0.1 ko'rsatmaydi. `test_agent_universality.py` ga static regressiya testi qo'shildi.
+Tekshiruv: `localhost` va `26.162.173.173:3000` tablarida terminal WS `opened:true`; live WS `opened:true`; LAN `/api/health` 200; brauzer panelida `Example Domain` kadri; frontend lint 0, tsc exit 0, build 4/4; `pytest tests/test_agent_universality.py -q` 19 passed.
+
+## 16. 2026-12-03 — subagentlarning "yaxshi ishlamasligi"
+
+Alomat: foydalanuvchi subagentlar yaxshi ishlamayotganini aytdi; DBda 141 BLOCKED, 22 FAIL, 109 PASS bor edi, editor demosi doim FAIL bo'lardi.
+Ildiz sabab: (1) 106 BLOCKED backend restartda vazifani davom ettirmaslikdan; (2) 17 BLOCKED `max_budget_usd=0`/`max_tokens=0` bo'lib qolganidan; (3) 16 BLOCKED Google CAPTCHA'dan; (4) editor demosi kirish klipi bermasdan montaj so'raganidan; (5) scout matn-only PASS olib, skrinshotni dalilga qo'shmaslikdan.
+Dalil: `select status,count(*)` -> BLOCKED 141 / PASS 109 / FAIL 22; blok sabablari 106 server restart, 17 byudjet, 16 CAPTCHA, 1 eski agy xatosi, 1 token limiti. Editor FAIL yozuvlari "only 1 of 2 required clips" va "Missing the first input clip path"; `task_1ca10ea3` scout PASS reportida `artifacts: {}` bo'lgan, workspace'da esa `opencode_search.png` 215,842 B bor edi. `task_3abe9703` yangi gate bilan `render.png` 142,241 B, 1280x1572, `visual_captured=true` ko'rsatdi.
+Tuzatish: `database.repair_invalid_resource_limits()` startupda nol/manfiy limitlarni 5.0 USD / 1,000,000 tokenga qaytaradi; `/api/resources/limit` `Field(gt=0)` bilan nolni rad etadi. Scout standart qidiruvi Google o'rniga DuckDuckGo HTML (`html.duckduckgo.com`) ishlatadi. `evidence_gate` scout uchun skrinshotni majburiy qildi va uni `evidence/<task_id>/render.png` ga nusxalaydi; skill testi (`skilltest_`) bundan ozod. `conduit demo editor` endi ffmpeg bilan 2 ta 2s klip tayyorlab, ularni montaj qilishni so'raydi.
+Tekshiruv: `pytest tests/test_evidence_gate.py tests/test_bosqich2.py tests/test_agent_universality.py -q` — 39 passed; 0/0 limit startupda 5.0/1,000,000 ga tiklandi; `task_3abe9703` scout PASS 132.25s va haqiqiy skrinshot bilan; `conduit demo editor` PASS 44s, `montage.mp4` 9,573 B / 2.5s; to'liq backend 54/54 modul yashil, 279.4s.
+
+## 17. 2026-12-03 — Figma subagenti ishlamasligi
+
+Alomat: `inst_figma` va `designer` Figma vazifasida natija bermasdi; `inst_figma` tezda NEEDS_INSPECTION bo'lardi, designer esa `FIGMA_TOKEN` yo'qligida API xatosiga urilardi.
+Ildiz sabab: (1) `cli_runner` `inst_figma` uchun `tools.tool_figma_sync()` ni argumentsiz chaqirardi — na requirement, na local mode, shuning uchun `needs_config`; (2) designer faqat API rejimini chaqirardi, rolida yozilgan lokal rejimga o'tmasdi; (3) inst_figma checkeriga skrinshot uzatilmasdi va `check_goal` "Dalil fayli topilmadi" berardi; (4) lokal spec generatori "login sahifasi" matnini bitta `cube` elementiga aylantirardi.
+Dalil: `task_60180028` (inst_figma) — doer 0.03s, `tools.py figma_sync` `needs_config`, `workspaces/inst_figma/figma_spec_6f571349.json` 1,016 B va bitta `cube` elementi; `task_86463b06` yangi kod bilan PASS 0.62s, spec 2,526 B va 6 ta element (`frame/text/input/input/button/text`), `inst_figma_preview.png` 11,296 B. `task_dae55343` designer PASS 44s, spec 2,508 B, 6 element.
+Tuzatish: `tool_figma_sync(..., agent_id=...)`; `inst_figma` va `designer` `needs_config` bo'lsa `mode="local"` ga avtomatik o'tadi; inst_figma spec preview PNG yaratadi va checker evidence'ga `screenshot` qo'shadi; `tool_figma_local_spec` login/dashboard uchun real layout (card, title, email, parol, button, help; sidebar/header/stat cards/chart) va rolga bog'langan rang tokenlarini beradi. Haqiqiy Figma API faqat `FIGMA_TOKEN` + file key bilan ishlaydi; lokal rejim `synced:false`.
+Tekshiruv: `pytest tests/test_agent_universality.py tests/test_bosqich2.py tests/test_evidence_gate.py -q` — 40 passed; `task_09433a2b` inst_figma PASS 0.62s; `task_dae55343` designer PASS 44s; `conduit demo figma` PASS 4s; to'liq backend 54/54 modul yashil, 290.7s.
+
+## 18. 2026-12-03 — Figma tokenisiz lokal dizayn va preview xatolari
+
+Alomat: `inst_figma` va `designer` natijasi "murakkab dizayn" emas, bitta karta yoki matnli rasm edi; ba'zi vazifalarda preview umuman yaratilmasdi yoki evidence'da render yo'q edi; yashil aksent so'ralganda natija ko'k chiqardi.
+
+Ildiz sabab: (1) `tool_figma_local_spec` faqat oddiy JSON spec qaytarib, bitta `cube` elementi yasardi; `inst_figma` esa haqiqiy dizayn o'rniga PIL bilan matnli karta chizardi; (2) `_figma_render_preview` Playwright sync API'ni backendning asyncio loop ichida chaqirib `Sync API inside asyncio loop` xatosini olardi; (3) `evidence_gate` faqat 3D va scout uchun vizual dalil talab qilardi, `inst_figma`/`designer` preview'siz ham PASS bo'lardi; (4) `tool_figma_local_spec` bitta rangni `len(colors)<2` sabab standart palitra bilan almashtirib, yashil aksentni yo'qotardi.
+
+Dalil: `task_a1e5e999` 3.94s FAIL — Playwright sync xatosi, PNG yo'q; `task_4c3de8a7` PASS bo'lsa-da `evidence` ichida faqat report bor edi; `task_db70a5e4` designer 59.77s PASS, lekin preview'da yashil o'rniga ko'k aksent; eski `figma_spec_6f571349.json` 1,016 B va bitta `cube`.
+
+Tuzatish: `tool_figma_local_spec` endi login/dashboard/landing/mobile/shop uchun ko'p-ekranli SVG, JSON, HTML va PNG yaratadi; `_figma_render_preview` Playwright'ni `ThreadPoolExecutor` ichida ishlatadi; `cli_runner` `inst_figma`/`designer` ni faqat lokal rejimda ishga tushiradi va `preview_ok` bo'lmasa PASS bermaydi; `evidence_gate` `inst_figma`/`designer` uchun ham haqiqiy PNG talab qiladi; bitta so'ralgan rang primary bo'lib qoladi (yashil `#16A34A`), ikkinchi rang faqat qo'shiladi; rollar va inner qo'llanmalar `synced:false` bilan yangilandi.
+
+Tekshiruv: `task_ede85a82` PASS 2.39s, `evidence/render.png` 123,169 B, 1600x2037, sha256 `cc3535...`; `conduit demo figma` PASS 4s (`task_095fea80`, render 109,724 B); `task_495500f4` designer PASS 47.08s, render 124,099 B, vizual ko'rikda yashil aksent va real dashboard; target testlar 44 passed; to'liq backend 54/54 modul yashil, 324.5s (batafsil: `TEST.md` 18-bo'lim).

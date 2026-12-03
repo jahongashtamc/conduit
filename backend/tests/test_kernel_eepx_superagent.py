@@ -119,7 +119,9 @@ async def test_super_agent_swarm_decomposition_and_execution():
         res = await kernel.run_super_agent_swarm(mission_id=mission_id, goal=goal)
 
     assert res["mission_id"] == mission_id
-    assert res["status"] == "PASS"
+    # Missiya 3D render va'da qiladi, lekin mock hech qanday render/GLB
+    # artefakti bermaydi. Dalil darvozasi buni PASS deb yozmasligi shart.
+    assert res["status"] == "NEEDS_INSPECTION", res
     assert len(res["stages"]) >= 4
 
     # Verify all stages are recorded in DB

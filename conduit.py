@@ -16,10 +16,13 @@ import os
 import json
 import time
 import argparse
+import shutil
+import subprocess
 import urllib.request
 import urllib.error
 from typing import List, Dict, Any
 
+ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 API_BASE = os.environ.get("CONDUIT_API") or os.environ.get("CONDUIT_API_URL") or "http://127.0.0.1:8000"
 _JSON_MODE = False
 
@@ -456,6 +459,7 @@ DEMO_TASKS = {
     # Instrument agentlari: LLM'siz, demosi bir necha sekundda tugaydi.
     "inst_image":   "640x480 png rasm yarat: qizil doira",
     "inst_blender": "Blender'da sfera render qil (preview)",
+    "inst_figma":   "Figmada login sahifasi uchun dizayn spec tayyorla: 1440x900, ko'k va oq ranglar",
     "inst_web":     "https://example.com sahifasini ochib tekshir",
     "voice":        "Salom, bu Conduit ovoz sinovi",
 }
@@ -472,12 +476,39 @@ DEMO_NEEDS_CONFIG = {
 
 DEMO_TASKS_WITHOUT_EXTERNAL_DEMO = {
     "inst_video": "kirish video klipi kerak (foydalanuvchi faylini talab qiladi)",
-    "inst_figma": "FIGMA_TOKEN talab qiladi",
 }
+
+def _prepare_editor_demo_clips() -> List[str]:
+    """Editor demosi uchun ikkita qisqa klip tayyorlaydi.
+
+    Editor klip yaratmaydi, montaj qiladi. Avval demo promptida kirish klipi
+    yo'q edi va har safar "only 1 of 2 required clips" bilan FAIL bo'lardi.
+    """
+    clip_dir = os.path.join(ROOT_DIR, "workspaces", "editor", "demo_clips")
+    os.makedirs(clip_dir, exist_ok=True)
+    clips = []
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return []
+    for name, color in (("clip_red.mp4", "0xB91C1C"), ("clip_blue.mp4", "0x1D4ED8")):
+        path = os.path.join(clip_dir, name)
+        if not (os.path.isfile(path) and os.path.getsize(path) > 1000):
+            subprocess.run(
+                [ffmpeg, "-y", "-f", "lavfi", "-i",
+                 f"color=c={color}:s=640x360:d=2:r=24",
+                 "-pix_fmt", "yuv420p", path],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
+            )
+        if os.path.isfile(path) and os.path.getsize(path) > 1000:
+            clips.append(path)
+    return clips
+
 
 def cmd_demo(args):
     """Bir agentga tayyor demo vazifa beradi va natijani kutadi."""
     agent = (args.agent or "scout").lower()
+    if agent == "figma":
+        agent = "inst_figma"
     if agent not in DEMO_TASKS:
         reason = DEMO_TASKS_WITHOUT_EXTERNAL_DEMO.get(agent)
         suffix = f" ({reason})" if reason else ""
@@ -493,7 +524,17 @@ def cmd_demo(args):
             f"[33m[ESLATMA][0m bu demo {needed} bilan to'liq ishlaydi; "
             "sozlanmagan bo'lsa lokal qoralama/spec yaratiladi (synced: false).",
         )
-    prompt = DEMO_TASKS[agent]
+    if agent == "editor":
+        clips = _prepare_editor_demo_clips()
+        if len(clips) < 2:
+            print("\033[31m[XATO]\033[0m Editor demosi uchun 2 ta klip tayyorlanmadi (ffmpeg tekshiring).", file=sys.stderr)
+            sys.exit(1)
+        prompt = (
+            f"Ikkita tayyor klipni fade bilan montaj qil: \"{clips[0]}\" va \"{clips[1]}\". "
+            "Har klipdan 1.5 soniya ol, natija: workspaces/editor/montage.mp4"
+        )
+    else:
+        prompt = DEMO_TASKS[agent]
     print(f"\033[36m[DEMO]\033[0m {agent}: {prompt}")
     res = _request("/api/tasks", method="POST", data={"prompt": prompt, "target_agent": agent})
     tid = res.get("task_id")

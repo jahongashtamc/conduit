@@ -1,8 +1,11 @@
+import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import time
+import uuid
 from pathlib import Path
 
 LOGGER = logging.getLogger("conduit.workspace")
@@ -19,6 +22,16 @@ TOOLS_TEMPLATE = os.path.join(BASE_DIR, "backend", "tools.py")
 TOOLS_STUB = os.path.join(BASE_DIR, "backend", "tools_stub.py")
 
 
+AGENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _safe_agent_id(agent_id: str) -> str:
+    clean = (agent_id or "").strip().lower()
+    if not AGENT_ID_RE.match(clean):
+        raise SecurityViolation(f"Noto'g'ri agent ID: {agent_id!r}")
+    return clean
+
+
 def get_agent_workspace(agent_id: str) -> str:
     """Subagent uchun izolyatsiyalangan workspace papkasi yo'lini qaytaradi va mavjudligini ta'minlaydi.
 
@@ -26,7 +39,7 @@ def get_agent_workspace(agent_id: str) -> str:
     va bo'sh workspace MCP konfiguratsiyasi yoziladi — Conduit ichidagi agentlar
     global MCP serverlarni yuklamaydi, foydalanuvchi sozlamasiga tegilmaydi.
     """
-    clean_id = agent_id.strip().lower()
+    clean_id = _safe_agent_id(agent_id)
     ws_path = os.path.abspath(os.path.join(WORKSPACES_ROOT, clean_id))
     os.makedirs(ws_path, exist_ok=True)
     # Workspace'ga to'liq tools.py nusxasi emas, STUB yoziladi — kod duplikatsiyasini
@@ -69,8 +82,12 @@ def archive_generated_artifacts(agent_id: str, task_id: str) -> int:
     .agents/ va evidence/ tegilmaydi; eski natijalar history/ da saqlanadi.
     """
     ws_dir = get_agent_workspace(agent_id)
-    safe_task = "".join(ch for ch in (task_id or "task") if ch.isalnum() or ch in ("_", "-"))[:80] or "task"
-    dest = os.path.join(ws_dir, "history", f"{time.strftime('%Y%m%d-%H%M%S')}_{safe_task}")
+    safe_task = "".join(ch for ch in (task_id or "task") if ch.isalnum() or ch in ("_", "-"))[:60] or "task"
+    # UUID qo'shamiz: bir soniyada ikki vazifa arxivi ustiga yozilmaydi.
+    dest = os.path.join(
+        ws_dir, "history",
+        f"{time.strftime('%Y%m%d-%H%M%S')}_{safe_task}_{uuid.uuid4().hex[:8]}",
+    )
     moved = 0
     try:
         entries = [e for e in os.scandir(ws_dir) if e.is_file()]
@@ -82,14 +99,24 @@ def archive_generated_artifacts(agent_id: str, task_id: str) -> int:
         ext = os.path.splitext(name)[1].lower()
         if name in ("tools.py",) or ext not in _ARCHIVABLE_EXTENSIONS:
             continue
+        target = os.path.join(dest, name)
         try:
             os.makedirs(dest, exist_ok=True)
-            shutil.move(entry.path, os.path.join(dest, name))
+            # Avval nusxa olib, hash solishtiramiz; faqat shundan keyin o'chiramiz.
+            shutil.copy2(entry.path, target)
+            source_hash = hashlib.sha256(open(entry.path, "rb").read()).hexdigest()
+            target_hash = hashlib.sha256(open(target, "rb").read()).hexdigest()
+            if source_hash != target_hash:
+                raise OSError("nusxa hash'i mos kelmadi")
+            os.unlink(entry.path)
             moved += 1
         except OSError as exc:
             LOGGER.error("Artefakt arxivlanmadi (%s): %s", entry.path, exc)
     if moved:
-        LOGGER.info("%s: %s ta eski artefakt history/ ga ko'chirildi", agent_id, moved)
+        LOGGER.info(
+            "%s: %s ta eski artefakt %s ga KO'CHIRILDI, O'CHIRILMADI (hash tekshirildi)",
+            agent_id, moved, os.path.relpath(dest, ws_dir),
+        )
     return moved
 
 
@@ -111,6 +138,14 @@ def resolve_safe_path(agent_id: str, target_relative_path: str) -> str:
         raise SecurityViolation(
             f"XAVFSIZLIK TO'SIg'I: '{agent_id}' subagenti o'z ish joyidan tashqariga ({target}) chiqishga urindi! Rad etildi."
         )
+    # Symlink orqali tashqariga chiqish ham rad etiladi.
+    cursor = ws_dir
+    for part in Path(target_relative_path).parts:
+        if part in ("", ".", ".."):
+            continue
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise SecurityViolation(f"Symlink orqali chiqish rad etildi: {target_relative_path}")
 
     return str(target)
 

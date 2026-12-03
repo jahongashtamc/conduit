@@ -44,6 +44,7 @@ import database
 import memory_manager
 import workspace_manager
 import security_guard
+import evidence_gate
 from engine.healer import SelfHealer
 from engine import cli_runner
 
@@ -379,7 +380,16 @@ class ConduitKernel:
                 break
 
         total_duration = round(time.time() - start_time, 2)
-        summary_evidence = f"Swarm missiyasi yakunlandi. Holat: {mission_status}. Bajarilgan bosqichlar: {len(stages_db)}. Vaqt: {total_duration}s."
+        if mission_status == "PASS":
+            gate = evidence_gate.finalize_task(
+                mission_id, "PASS",
+                {"evidence": current_artifact or f"{len(stages_db)} bosqich bajarildi", "captured_at": time.time()},
+                goal, workspace_manager.get_workspace_path("super_agent"),
+            )
+            mission_status = gate["status"]
+            summary_evidence = gate["evidence"]
+        else:
+            summary_evidence = f"Swarm missiyasi yakunlandi. Holat: {mission_status}. Bajarilgan bosqichlar: {len(stages_db)}. Vaqt: {total_duration}s."
         database.update_task_step(mission_id, "completed", mission_status, evidence=summary_evidence)
         database.add_log(mission_id, "SuperAgent", "INFO" if mission_status == "PASS" else "WARNING", summary_evidence)
 

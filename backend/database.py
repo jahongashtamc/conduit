@@ -1031,6 +1031,45 @@ def update_resource_limits(max_budget_usd: float, max_tokens: int) -> Dict[str, 
     check_resource_limit()
     return get_resource_summary()
 
+
+def repair_invalid_resource_limits() -> bool:
+    """Nol yoki manfiy limitlarni xavfsiz standartga qaytaradi.
+
+    Eski testlar/protsesslar `max_budget_usd=0` yozib qoldirsa, har bir yangi
+    vazifa darhol BLOCKED bo'lardi. Bu funksiya startupda faqat nol/manfiy
+    qiymatlarni tuzatadi; foydalanuvchi qo'ygan ijobiy limitlarga tegmaydi.
+    """
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT max_budget_usd, max_tokens FROM resource_settings WHERE id = 1")
+    row = cursor.fetchone()
+    repaired = False
+    default_budget = 5.0
+    default_tokens = 1_000_000
+    if row is None:
+        cursor.execute(
+            "INSERT INTO resource_settings (id, max_budget_usd, max_tokens, is_blocked, block_reason) "
+            "VALUES (1, ?, ?, 0, NULL)",
+            (default_budget, default_tokens),
+        )
+        repaired = True
+    else:
+        budget = float(row["max_budget_usd"] or 0)
+        tokens = int(row["max_tokens"] or 0)
+        if budget <= 0 or tokens <= 0:
+            cursor.execute(
+                "UPDATE resource_settings SET max_budget_usd = ?, max_tokens = ?, "
+                "is_blocked = 0, block_reason = NULL WHERE id = 1",
+                (budget if budget > 0 else default_budget,
+                 tokens if tokens > 0 else default_tokens),
+            )
+            repaired = True
+    conn.commit()
+    conn.close()
+    if repaired:
+        check_resource_limit()
+    return repaired
+
 def check_resource_limit() -> Tuple[bool, Optional[str]]:
     conn = get_connection()
     cursor = conn.cursor()

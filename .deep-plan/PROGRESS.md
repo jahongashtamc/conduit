@@ -1,13 +1,20 @@
 # PROGRESS
 
-- [x] 1. Artefaktlarni ochib, umumiy kub/grid/testsrc ekanini dalillash
-- [x] 2. `parse_visual_spec` va requirement-driven 2D/3D qurish
-- [x] 3. Sculptor/painter yo'nalishlarini spec ga bog'lash
-- [x] 4. Parser xatolarini (fon rangi, apostrof) tuzatish va testlar
-- [x] 5. Real rasm/render yaratib, ko'z bilan tekshirish
-- [x] 6. To'liq test/doctor/build/UI va hujjatlar
+- [x] 0. Boshlash: `gate.py init`, vaqt 2026-12-02 23:28:07 +05:00
+- [x] Skaner va dalil yig'ish: DB row, log, fayl vaqtlari, test chaqiruvlari o'qildi
+- [x] DEEPX: 4 gipoteza, eng arzon tajribalar bajarildi (task_2462744b history dalili topildi)
+- [x] Foydalanuvchi tushunishni va yangilangan REJAni tasdiqladi ("Ha, shu", "Ha, tasdiqlayman")
+- [x] Hujjatlar: LOYIHA/MANBALAR/OZIM/SKANER/MIYALAR/REJA yozildi
+- [x] `gate.py approve` + `gate.py check` → OK: darvoza ochiq
+- [x] Qadam 1: `backend/evidence_gate.py`, barcha 6 PASS yo'lini `finalize_task` ga ulash, audit skripti
+- [x] Qadam 2: marker + `st_mtime_ns`, sha256, fixture hash, history rad, ID whitelist, symlink/GLB/Pillow chegaralar
+- [x] Qadam 3: `conftest.py` da yagona `isolated_runtime`; snapshot-restore olib tashlandi
+- [x] Qadam 4: arxivlash uuid + copy2 + hash; sculptor universallik qoidasi; 12 ta yangi test yashil
+- [x] Qadam 5: to'liq backend 54/54 (279.4s), voice 68 (13.68s), frontend lint/tsc/build OK, real E2E `task_073a21dd` PASS, `gate.py scan` + `gate.py verify` OK
 
-To'xtagan joy: barcha qadamlar bajarildi; `gate.py verify` va commit kutilmoqda.
-Keyingi qadam: SKANER qo'lda bo'limlarini yangilab, verify, keyin alohida branch/commit/merge.
+Yakunlandi: 2026-12-03. `gate.py verify` OK (faqat PROGRESS ogohlantirishi bor edi, u ham yangilandi).
 
-Davom etish: REJA.md va PROGRESS.md ni o'qi, qayta tushuntirma.
+- [x] Qo'shimcha yaxshilash: frontend lint 0 ogohlantirish (`AbortController`), audit CLI `--all/--json/--strict`, audit regression testi; backend 54/54 (273.6s), tsc/build OK.
+- [x] Qadam 7: Figma tokenisiz lokal SVG/JSON/HTML/PNG, real preview, evidence majburiy, rang regressiyasi; E2E `task_ede85a82`, `task_495500f4`.
+- [x] Qadam 7 hujjatlari: DEBUG 18, TEST 18, rollar/inner, testlar.
+- [x] Qadam 7 yakuniy: to'liq backend 54/54 (324.5s), `gate.py scan` yangilandi, `gate.py approve` + `check` OK.

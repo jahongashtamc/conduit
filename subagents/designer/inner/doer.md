@@ -1,27 +1,26 @@
 # Designer Doer
 
-1. Token bormi — tekshir: `echo %FIGMA_TOKEN%` (bo'sh bo'lsa lokal rejim).
-
-2. **Lokal rejim (token yo'q)**: dizayn spec yarat.
+1. Lokal dizayn yarat:
 
    ```bash
    python tools.py figma_sync "" "<talab tavsifi>" local
    ```
 
-   Misol: `figma_sync "" "Login sahifasi 1440x900, ko'k va oq ranglar, 2 karta" local`
+2. JSON'dan tekshir: `success`, `preview_ok`, `synced` (false), `frames`,
+   `elements`, `svg_paths`, `preview_path`, `spec_path`, `html_path`.
 
-   Qaytadi: `spec_path` (JSON), `frames`, `tokens`, `synced: false`.
-   JSON ichida: `frames[].elements[]` (type/x/y/width/height/fill),
-   `tokens.colors/spacing/radius/typography`.
+3. Preview PNG'ni `backend/static/screenshots/designer_preview.png` ga va
+   `latest.png` ga nusxala.
 
-3. **API rejimi (token + file key bor)**:
+4. Fayllarni haqiqatan tekshir:
 
    ```bash
-   python tools.py figma_sync "<file_key>" "<talab>"
+   python -c "import os; p=r'<preview>'; print(os.path.isfile(p), os.path.getsize(p) if os.path.isfile(p) else 0)"
    ```
 
-4. Tekshir: `spec_path` mavjud, hajmi > 200 bayt, `frames >= 1`, `tokens >= 3`.
+5. `check_goal` ga `preview` va `spec` dalillarini ber.
 
-5. Dalil bilan yakunla: `VERDICT: PASS ...` — `spec_path` va `synced` holati bilan.
+6. Yakun: `VERDICT: PASS <preview> <hajm> <frames/elementlar> synced:false`.
 
-TAQIQLANGAN: token yo'qligida "Figma'ga yuklandi" deyish; soxta frame/token yozish.
+TAQIQLANGAN: previewsiz PASS, "Figma'ga yuklandi" deyish, eski artefaktni
+dalil qilish, token yo'qligini sabab qilib ishni to'xtatish.

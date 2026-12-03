@@ -983,6 +983,7 @@ def render_fallback_3d_scene(
 
 def validate_render_image(path: str) -> Dict[str, Any]:
     """Render artefaktini tekshiradi: bo'sh, qora yoki juda kichik kadr PASS bo'lmaydi."""
+    Image.MAX_IMAGE_PIXELS = 40_000_000  # dekompressiya bombasidan himoya
     issues: List[str] = []
     info: Dict[str, Any] = {"valid": False, "issues": issues}
     if not path or not os.path.isfile(path):
@@ -992,6 +993,8 @@ def validate_render_image(path: str) -> Dict[str, Any]:
     info["file_size"] = size
     if size < 10_000:
         issues.append(f"Render fayli juda kichik ({size} bayt).")
+    if size > 50_000_000:
+        issues.append(f"Render fayli juda katta ({size} bayt) — qabul qilinmaydi.")
     try:
         with Image.open(path) as img:
             img.load()
@@ -1030,6 +1033,12 @@ def inspect_model_file(path: str) -> Dict[str, Any]:
                 data = fh.read(1024 * 1024)
             if data[:4] == b"glTF":
                 json_len = struct.unpack("<I", data[12:16])[0]
+                if json_len > 1_000_000:
+                    info["error"] = f"GLB JSON chunk juda katta ({json_len} bayt)."
+                    return info
+                if len(data) < 20 + json_len:
+                    info["error"] = "GLB JSON chunk kesilgan."
+                    return info
                 doc = json.loads(data[20:20 + json_len])
             else:
                 doc = json.loads(data.decode("utf-8", errors="replace"))

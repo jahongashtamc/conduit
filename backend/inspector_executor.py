@@ -1,8 +1,10 @@
 import asyncio
+import time
 import database
 import subagent_scanner
 import workspace_manager
 import security_guard
+import evidence_gate
 
 async def run_inspector_task(task_id: str, prompt: str, ws_broadcast=None):
     """
@@ -99,6 +101,13 @@ async def run_inspector_task(task_id: str, prompt: str, ws_broadcast=None):
     all_secure = path_traversal_blocked and tool_whitelist_blocked and secrets_hidden
     verdict = "PASS" if all_secure else "FAIL"
     evidence_text = f"{verdict}: Faza 2 xavfsizlik talablari 100% to'liq qondirildi (Izolatsiya, Whitelist, Zero Secrets, Sandbox)."
+    if verdict == "PASS":
+        gate = evidence_gate.finalize_task(
+            task_id, "PASS",
+            {"evidence": evidence_text, "summary": doer_summary, "captured_at": time.time()},
+            prompt, workspace_manager.get_workspace_path("inspector"),
+        )
+        verdict, evidence_text = gate["status"], gate["evidence"]
 
     await log(f"Yakuniy audit xulosasi: {evidence_text}", level="SUCCESS" if all_secure else "ERROR")
     await notify_step("checker", verdict, output=evidence_text, evidence=evidence_text)

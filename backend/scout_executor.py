@@ -1,11 +1,14 @@
 import os
 import asyncio
+import time
 import uuid
 from datetime import datetime
+from urllib.parse import quote_plus
 from PIL import Image, ImageDraw
 import database
 import workspace_manager
 import security_guard
+import evidence_gate
 
 from engine.deepsearch import DeepSearchEngine
 from engine.deepx import DeepXAnalyzer
@@ -199,21 +202,30 @@ async def run_scout_task(task_id: str, prompt: str, ws_broadcast=None, wait_for_
 
         assert os.path.exists(report_path), "Tadqiqot hisoboti fayli topilmadi!"
         evidence_text = f"PASS: research/{topic}.md hisoboti va tools/candidates.json yaratildi. Jami {len(evaluated_candidates)} ta asbob DeepX auditidan o'tdi."
+        gate = evidence_gate.finalize_task(
+            task_id, "PASS",
+            {"evidence": evidence_text, "report": report_path, "screenshot": screenshot_url, "captured_at": time.time()},
+            prompt, workspace_manager.get_workspace_path("scout"),
+        )
+        final_status, evidence_text = gate["status"], gate["evidence"]
         await log(f"Yakuniy audit: {evidence_text}", level="SUCCESS")
-        await notify_step("checker", "PASS", output=evidence_text, screenshot_url=screenshot_url, evidence=evidence_text)
+        await notify_step("checker", final_status, output=evidence_text, screenshot_url=screenshot_url, evidence=evidence_text)
 
-        database.update_task_step(task_id, "completed", "PASS", screenshot_url=screenshot_url, evidence=evidence_text)
+        database.update_task_step(task_id, "completed", final_status, screenshot_url=screenshot_url, evidence=evidence_text)
         if ws_broadcast:
             await ws_broadcast({
                 "type": "task_completed",
                 "task_id": task_id,
-                "status": "PASS",
+                "status": final_status,
                 "evidence": evidence_text
             })
         return
 
     # --- STANDART SCOUT VEB NAVIGATSIYASI (PLAYWRIGHT) ---
-    target_url = "https://www.google.com/search?q=" + "+".join(prompt.split()[:5])
+    # Google CAPTCHA beradi (16 ta BLOCKED shu sababdan). DuckDuckGo HTML
+    # qidiruvi Playwright bilan barqarorroq; foydalanuvchi aniq URL bersa,
+    # pastdagi mantiq o'sha URLni ustuvor ishlatadi.
+    target_url = "https://html.duckduckgo.com/html/?q=" + quote_plus(" ".join(prompt.split()[:8]))
     if "http" in prompt:
         for w in prompt.split():
             if w.startswith("http"):
@@ -284,14 +296,20 @@ async def run_scout_task(task_id: str, prompt: str, ws_broadcast=None, wait_for_
     await asyncio.sleep(0.3)
 
     evidence_text = f"PASS: Playwright Chromium orqali {target_url} muvaffaqiyatli ochildi. Pop-uplar tozalandi, xatoliklar kuzatildi. Skrinshot: {screenshot_url}"
+    gate = evidence_gate.finalize_task(
+        task_id, "PASS",
+        {"evidence": evidence_text, "screenshot": screenshot_url, "captured_at": time.time()},
+        prompt, workspace_manager.get_workspace_path("scout"),
+    )
+    final_status, evidence_text = gate["status"], gate["evidence"]
     await log(f"Yakuniy tekshiruv: {evidence_text}", level="SUCCESS")
-    await notify_step("checker", "PASS", output=evidence_text, screenshot_url=screenshot_url, evidence=evidence_text)
+    await notify_step("checker", final_status, output=evidence_text, screenshot_url=screenshot_url, evidence=evidence_text)
 
-    database.update_task_step(task_id, "completed", "PASS", screenshot_url=screenshot_url, evidence=evidence_text)
+    database.update_task_step(task_id, "completed", final_status, screenshot_url=screenshot_url, evidence=evidence_text)
     if ws_broadcast:
         await ws_broadcast({
             "type": "task_completed",
             "task_id": task_id,
-            "status": "PASS",
+            "status": final_status,
             "evidence": evidence_text
         })

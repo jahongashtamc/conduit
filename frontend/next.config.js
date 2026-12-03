@@ -19,6 +19,10 @@ const nextConfig = {
         source: '/static/:path*',
         destination: 'http://127.0.0.1:8000/static/:path*',
       },
+      {
+        source: '/ws/:path*',
+        destination: 'http://127.0.0.1:8000/ws/:path*',
+      },
     ];
   },
 };

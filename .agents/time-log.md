@@ -64,3 +64,10 @@ sana | vazifa turi | taxmin | haqiqiy
 2026-12-02 00:55 | sentinel security_scan + CORS + byudjet doctor | taxmin 60 daqiqa | haqiqiy ~60 daqiqa (23:55-00:55) | 10 agent demo, 13 yangi test
 2026-12-02 02:05 | offline Notion/Slack/Figma + scout CAPTCHA aniqligi | taxmin 55 daqiqa | haqiqiy ~65 daqiqa (01:00-02:05) | 3 demo PASS, 12 yangi test
 2026-12-02 10:20 | kop sahnali video shabloni + artefakt barqarorligi | taxmin 60 daqiqa | haqiqiy ~75 daqiqa (09:05-10:20) | real 2 sahna video PASS, 18 test
+2026-12-03 01:06 | dalil darvozasi + test izolyatsiyasi + 3D E2E | taxmin 15-20 daqiqa | haqiqiy ~98 daqiqa (12-02 23:28 - 12-03 01:06) | backend 54/54 (279.4s), voice 68, E2E PASS
+2026-12-03 08:28 | lint + audit CLI yaxshilash | taxmin 10 daqiqa | haqiqiy ~6 daqiqa (08:22-08:28) | lint 0, audit --all/--json/--strict, backend 54/54 (273.6s)
+2026-12-03 09:17 | brauzer paneli + terminal ulanishi | taxmin 15 daqiqa | haqiqiy ~19 daqiqa (08:58-09:17) | Node playwright, doctor, agy model, terminal echo, backend 54/54 (277.2s)
+2026-12-03 09:46 | LAN WebSocket + Node dependency + agy model | taxmin 30 daqiqa | haqiqiy ~48 daqiqa (08:58-09:46) | LAN terminal/live WS OK, backend 54/54 (272.7s), frontend lint/tsc/build OK
+2026-12-03 11:12 | subagent sabablari: byudjet, CAPTCHA, editor input, scout dalili | taxmin 30 daqiqa | haqiqiy ~22 daqiqa (10:50-11:12) | scout PASS 132s, editor PASS 44s, backend 54/54 (279.4s)
+2026-12-03 12:58 | Figma subagenti: local fallback, preview, layout, demo alias | taxmin 30 daqiqa | haqiqiy ~19 daqiqa (12:39-12:58) | inst_figma PASS 0.6s, designer PASS 44s, backend 54/54 (290.7s)
+2026-12-03 15:15 | Figma tokenisiz lokal dizayn (SVG/JSON/HTML/PNG) | taxmin 60 daqiqa | haqiqiy ~137 daqiqa (12:58-15:15, taxminiy) | backend 54/54 (324.5s), login/dashboard E2E PASS, lint 0

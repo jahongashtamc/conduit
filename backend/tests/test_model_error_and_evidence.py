@@ -155,4 +155,7 @@ def test_agy_entry_has_models_command():
     engines = cli_runner.load_engine_config().get("engines", {})
     agy = engines.get("agy", {})
     assert agy.get("models_command"), "agy uchun models_command yo'q"
+    interactive = agy.get("interactive_command", "")
+    assert agy.get("model") and f"--model" in interactive, "interaktiv agy modelni aniq tanlamaydi"
+    assert agy["model"] in interactive, "interaktiv agy eski modelni ishlatishi mumkin"
 

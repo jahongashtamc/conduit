@@ -11,12 +11,20 @@ Production kodi o'zgartirilmaydi; test muhiti asyncio bilan qotiriladi.
 
 import os
 import pathlib
+import shutil
 import sys
 import tempfile
+import time
 
 import pytest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+# Testlar ishlab chiqarish bazasi/workspace'iga yozmasligi uchun muhit
+# testlar yig'ilishidan oldin ajratiladi (database moduli shu vaqtda o'qiladi).
+_RUNTIME_ROOT = pathlib.Path(tempfile.mkdtemp(prefix="conduit_tests_"))
+os.environ.setdefault("CONDUIT_DB_PATH", str(_RUNTIME_ROOT / "conduit.db"))
+os.environ.setdefault("CONDUIT_RESEARCH_ROOT", str(_RUNTIME_ROOT / "research_root"))
 
 
 @pytest.fixture
@@ -24,41 +32,87 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
-# Ba'zi testlar memory/errors.md, tools/candidates.json va research/*.md ga
-# yozadi. Bu kuzatiladigan fayllar — test sessiyasidan keyin ularni asl
-# holatiga qaytaramiz, aks holda `git status` har test ishga tushishida iflos
-# bo'lib qoladi va haqiqiy o'zgarishlarni yashiradi.
-_REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
-_GENERATED_FILES = (
-    "memory/errors.md",
-    "tools/candidates.json",
-    "research/to_liq_3d_e_commerce_platforma_mvp.md",
-)
-
-
+# YAGONA izolyatsiya: barcha yoziladigan ildizlar vaqtinchalik papkaga
+# ko'chiriladi. Eski `restore_generated_data_files` fayllarni "asliga"
+# qaytarardi — bu foydalanuvchi o'zgartirishlarini jim yo'q qilardi.
 @pytest.fixture(scope="session", autouse=True)
-def restore_generated_data_files():
-    snapshots = {}
-    for rel in _GENERATED_FILES:
-        path = _REPO_ROOT / rel
-        snapshots[path] = path.read_bytes() if path.exists() else None
-    yield
-    for path, original in snapshots.items():
-        try:
-            if original is None:
-                if path.exists():
-                    path.unlink()
-            elif path.read_bytes() != original:
-                path.write_bytes(original)
-        except OSError as exc:
-            print(f"[tests] generated file restore failed: {path.name}: {exc}")
+def isolated_runtime():
+    import app_adapter
+    import database
+    import memory_manager
+    import user_memory
+    import workspace_manager
+
+    root = _RUNTIME_ROOT
+    workspaces = root / "workspaces"
+    screenshots = root / "screenshots"
+    memory_dir = root / "memory"
+    research_root = root / "research_root"
+    for path in (workspaces, screenshots, memory_dir, research_root):
+        path.mkdir(parents=True, exist_ok=True)
+
+    # API testlari loyiha xotirasining boshlang'ich mazmuniga tayanadi.
+    # Uni nusxalaymiz: o'qish real seed'ni ko'radi, yozish esa faqat temp'ga tushadi.
+    project_memory = pathlib.Path(__file__).resolve().parents[2] / "memory"
+    if project_memory.is_dir():
+        for item in project_memory.iterdir():
+            if item.is_file():
+                shutil.copy2(item, memory_dir / item.name)
+
+    saved = {
+        "db": database.DB_PATH,
+        "db_env": os.environ.get("CONDUIT_DB_PATH"),
+        "research_env": os.environ.get("CONDUIT_RESEARCH_ROOT"),
+        "task_env": os.environ.get("CONDUIT_TASK_STARTED_AT"),
+        "app_ws": app_adapter.WORKSPACES_ROOT,
+        "app_shots": app_adapter.STATIC_SCREENSHOTS,
+        "mgr_ws": workspace_manager.WORKSPACES_ROOT,
+        "memory_dir": memory_manager.MEMORY_DIR,
+        "user_db": user_memory.DB_PATH,
+    }
+    database.DB_PATH = str(root / "conduit.db")
+    os.environ["CONDUIT_DB_PATH"] = database.DB_PATH
+    os.environ["CONDUIT_RESEARCH_ROOT"] = str(research_root)
+    os.environ["CONDUIT_TASK_STARTED_AT"] = str(time.time())
+    app_adapter.WORKSPACES_ROOT = str(workspaces)
+    app_adapter.STATIC_SCREENSHOTS = str(screenshots)
+    workspace_manager.WORKSPACES_ROOT = str(workspaces)
+    memory_manager.MEMORY_DIR = str(memory_dir)
+    user_memory.DB_PATH = str(root / "user_memory.db")
+    database.init_db()
+    try:
+        yield root
+    finally:
+        for key, value in saved.items():
+            if key in ("db", "app_ws", "app_shots", "mgr_ws", "memory_dir", "user_db"):
+                target = {
+                    "db": "DB_PATH", "app_ws": "WORKSPACES_ROOT",
+                    "app_shots": "STATIC_SCREENSHOTS", "mgr_ws": "WORKSPACES_ROOT",
+                    "memory_dir": "MEMORY_DIR", "user_db": "DB_PATH",
+                }[key]
+                module = {
+                    "db": database, "app_ws": app_adapter, "app_shots": app_adapter,
+                    "mgr_ws": workspace_manager, "memory_dir": memory_manager,
+                    "user_db": user_memory,
+                }[key]
+                setattr(module, target, value)
+            else:
+                env_key = {
+                    "db_env": "CONDUIT_DB_PATH", "research_env": "CONDUIT_RESEARCH_ROOT",
+                    "task_env": "CONDUIT_TASK_STARTED_AT",
+                }[key]
+                if value is None:
+                    os.environ.pop(env_key, None)
+                else:
+                    os.environ[env_key] = value
+        shutil.rmtree(root, ignore_errors=True)
 
 
 # Byudjet testlari resurs jadvaliga yozadi. Haqiqiy ish jarayonida yig'ilgan
 # tokenlar keyingi testlarda "limit tugadi" deb noto'g'ri bloklashi mumkin.
 # Har bir testdan oldin/so'ng jadvallarni tiklaymiz — testlar mustaqil bo'ladi.
 @pytest.fixture(scope="session")
-def resource_state_backup():
+def resource_state_backup(isolated_runtime):
     import database
 
     database.init_db()
@@ -114,7 +168,7 @@ class LiveBackend(str):
 
 
 @pytest.fixture(scope="module")
-def live_backend():
+def live_backend(tmp_path_factory):
     """CLI testlari uchun haqiqiy backend'ni BO'SH portda ko'taradi.
 
     `conduit.py status/list` HTTP orqali ishlaydi. Avval bu testlar tirik
@@ -161,7 +215,7 @@ def live_backend():
     # `database is locked` beradi va keyingi 24 ta test ERROR bo'lib yiqiladi
     # (o'lchangan: CI run 45984826851, 24% da F + 24 E). `--lifespan off`
     # ham saqlanadi: startup hook tirik vazifalarni BLOCKED qilmasligi kerak.
-    server_db = os.path.join(tempfile.gettempdir(), f"conduit_test_server_{port}.db")
+    server_db = str(tmp_path_factory.mktemp("live_server") / f"conduit_test_{port}.db")
     for suffix in ("", "-wal", "-shm"):
         try:
             os.remove(server_db + suffix)

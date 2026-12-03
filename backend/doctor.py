@@ -79,7 +79,10 @@ def check_playwright() -> Check:
     has_chromium = os.path.isdir(local) and any("chromium" in d for d in os.listdir(local))
     if not has_chromium:
         return ("Playwright", "WARN", "modul bor, lekin chromium topilmadi (scout brauzeri ishlamasligi mumkin)")
-    return ("Playwright", "OK", "modul + chromium tayyor")
+    node_pkg = os.path.join(os.path.dirname(os.path.abspath(__file__)), "node_modules", "playwright")
+    if not os.path.isdir(node_pkg):
+        return ("Playwright", "FAIL", "backend/node_modules/playwright yo'q — brauzer paneli ishlamaydi; backend papkasida `npm install` bajaring")
+    return ("Playwright", "OK", "Python + Node playwright, chromium tayyor")
 
 
 def check_ffmpeg() -> Check:

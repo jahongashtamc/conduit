@@ -182,3 +182,145 @@ Qolgan cheklov: procedural modellashtirish hali ham LLM tomonidan yozilgan
 primitivlar bilan cheklangan (reference rasm/asset kutubxonasi yo'q), shuning
 uchun murakkab buyumlarda "o'yinchoq" ko'rinishi saqlanadi. `final` profili
 (Cycles, 1920+) mavjud, lekin sekin; standart `preview` EEVEE.
+
+## 12. 2026-12-03 — dalil darvozasi, test izolyatsiyasi va real 3D E2E
+
+**Natija:** to'liq backend 54/54 modul yashil (279.4s), voice 68 passed,
+frontend lint/tsc/build muvaffaqiyatli; real 3D vazifa PASS va dalil papkasi
+mustaqil tekshirildi.
+
+| Tekshiruv | Haqiqiy natija |
+|---|---|
+| Backend pytest (modul bo'yicha, 54 modul) | 54/54 yashil, 279.4s |
+| `test_evidence_gate.py` | 10 passed, 5.7s |
+| `test_test_isolation.py` | 4 passed, 1.7s |
+| Voice pytest | 68 passed, 13.68s |
+| Frontend `npm run lint` | exit 0 (faqat mavjud react-hooks ogohlantirishi) |
+| Frontend `npx tsc --noEmit` | exit 0 |
+| Frontend `npm run build` | muvaffaqiyatli, 4/4 static sahifa |
+| Real E2E `task_073a21dd` | PASS 78.61s, qizil olma + yashil barg + band |
+| E2E render | `render.png` 2,019,365 B, 1920x1080, valid=true |
+| E2E model | `model.glb` 90,788 B, 6 mesh, 3,786 poligon, 2,063 vertex, 5 material |
+| E2E evidence | `.start`, `render.png`, `model.glb`, `report.json`; DB dalili shu papkaga ishora qiladi |
+| Eski `task_c444c18b` auditi | GLB `history/20261201-204231_task_2462744b/` da; render test tomonidan ustiga yozilgan — "ESKI HODISA" deb belgilandi |
+
+E2E render ko'z bilan ham tekshirildi: kulrang fonda qizil olma, yashil barg
+va jigarrang band — oddiy kub emas. Eski 109 PASS yozuvidan 2 tasi mustaqil
+tasdiqlangan; qolgan 107 tasi o'zgartirilmagan holda "eski/tekshirilmagan"
+deb hisobot qilindi.
+
+## 13. 2026-12-03 — qo'shimcha yaxshilash: lint va audit CLI
+
+| Tekshiruv | Haqiqiy natija |
+|---|---|
+| Frontend `npm run lint` | `No ESLint warnings or errors` (avvalgi 1 ogohlantirish yo'q) |
+| Frontend `npx tsc --noEmit` | exit 0 |
+| Frontend `npm run build` | muvaffaqiyatli, 4/4 static sahifa |
+| `pytest tests/test_evidence_gate.py` | 11 passed, 4.75s (yangi audit testi bilan) |
+| Backend to'liq (54 modul) | 54/54 yashil, 273.6s |
+| Audit `--all` / `--json` / `--strict` | ishlaydi; `--strict` eski yozuvlarda exit 1 |
+| Audit xulosasi | 109 PASS: 2 tasdiqlangan, 107 eski/tekshirilmagan |
+
+`Window5Workspace.tsx` dagi klon ro'yxati effekti endi `AbortController` bilan
+bekor qilinadi; bu React lint ogohlantirishini ildiz sabab bilan yo'q qildi.
+Audit skripti standart holatda qisqa xulosa beradi, `--all` bilan to'liq
+ro'yxat, `--json` bilan mashina o'qiydigan natija va `--strict` bilan CI uchun
+exit kodini qaytaradi. Bu o'zgarishlar DB yoki eski PASS yozuvlarini
+o'zgartirmaydi.
+
+Avvalgi to'liq yurgizishda 6 modul yiqilgan edi: `test_ci_stability`,
+`test_heart_and_protocol`, `test_kernel_eepx_superagent`, `test_live_scene_ws`,
+`test_no_silent_except`, `test_security_scan`. Har biri ildiz sababi bilan
+tuzatildi (DEBUG.md 12-13): env tiklanishi, memory seed nusxasi, 3D dalilsiz
+swarm uchun `NEEDS_INSPECTION`, C:/E: mount farqi, logger, scanner ildizi.
+Yakuniy holatda 54/54 yashil.
+
+## 14. 2026-12-03 — brauzer paneli va terminal ulanishi
+
+| Tekshiruv | Haqiqiy natija |
+|---|---|
+| 3000/8000 portlari | ikkalasi tinglaydi; backend health 200 |
+| Brauzer paneli (oldin) | `/api/browser/navigate` -> `playwright module missing` |
+| `backend` npm playwright | `playwright@1.65.0` o'rnatildi (2 paket, 4s) |
+| Brauzer paneli (keyin) | navigate `Success:true`, `Example Domain`; frame 200, `image/jpeg`, 43,237 B |
+| Terminal WebSocket | `ONLINE // 127.0.0.1:8000`; `echo TERMINAL_OK` haqiqiy chiqdi |
+| agy interaktiv model | `Gemini 4 Hydrogen · medium` (eski 3.8 Flash ogohlantirishi yo'q) |
+| `conduit.py doctor` | 0 FAIL; Playwright Python + Node + chromium OK |
+| Target testlar | 20 passed (doctor, studio regressions, model evidence) |
+| Backend to'liq (54 modul) | 54/54 yashil, 272.7s |
+
+Sabab: xizmatlar to'xtatilgan edi va `backend/node_modules/playwright`
+o'rnatilmagan edi. Python Playwright Node helper talabini qondirmaydi.
+`backend/package.json` dagi dependency endi o'rnatilgan; doctor ham shu
+papkani tekshiradi. Batafsil: `DEBUG.md` 14-bo'lim.
+
+## 15. 2026-12-03 — LAN IP orqali terminal/live WebSocket
+
+| Tekshiruv | Haqiqiy natija |
+|---|---|
+| `localhost:3000` terminal WS | `opened:true` (`ws://localhost:3000/ws/terminal`) |
+| LAN `26.162.173.173:3000` terminal WS | `opened:true` |
+| LAN `/api/health` | HTTP 200 |
+| LAN live WS `/ws/live` | `opened:true` |
+| Brauzer paneli (LAN) | `BRAUZER OCHIQ`, `Example Domain` kadri |
+| Frontend lint / tsc / build | 0 warning / exit 0 / 4/4 static |
+| Static regressiya testi | 19 passed (`test_agent_universality.py`) |
+
+Next.js endi `/ws` ni backendga proxy qiladi; frontend hardcoded `:8000`
+o'rniga same-origin `ws(s)://${location.host}` ishlatadi. Batafsil:
+`DEBUG.md` 15-bo'lim.
+
+## 16. 2026-12-03 — subagentlar ishlamasligining sabablari va tuzatishlar
+
+| Tekshiruv | Haqiqiy natija |
+|---|---|
+| DB holati | 141 BLOCKED, 22 FAIL, 109 PASS |
+| Blok sabablari | 106 server restart, 17 byudjet, 16 CAPTCHA, 1 CLI, 1 token |
+| Nol byudjet tuzatish | `0/0` -> `5.0 USD / 1,000,000 token` |
+| `/api/resources/limit` nol | 422 (rad etildi) |
+| Scout qidiruv | DuckDuckGo HTML; CAPTCHA yo'q |
+| `task_3abe9703` | PASS 132.25s; `render.png` 142,241 B, 1280x1572, `visual_captured=true` |
+| Editor demo klipi | 2 ta 2s MP4 yaratildi |
+| Editor demo vazifasi | PASS 44s; `montage.mp4` 9,573 B, 2.5s |
+| Target testlar | 39 passed (evidence gate, bosqich2, universallik) |
+| Backend to'liq (54 modul) | 54/54 yashil, 279.4s |
+
+Sabab: nosozliklarning aksariyati agent aqli emas, orkestratsiya va kirish
+ma'lumotlari edi. Batafsil: `DEBUG.md` 16-bo'lim.
+
+## 17. 2026-12-03 — Figma subagenti
+
+| Tekshiruv | Haqiqiy natija |
+|---|---|
+| `inst_figma` (yangi kod) | PASS 0.62s |
+| `conduit demo figma` | PASS 4s (alias `figma` -> `inst_figma`) |
+| Lokal spec | 2,526 B; 6 element: frame, text, input, input, button, text |
+| Preview | `inst_figma_preview.png`, 11,296 B |
+| `designer` demo | PASS 44s; spec 2,508 B, 6 element |
+| Target testlar | 40 passed |
+| Backend to'liq (54 modul) | 54/54 yashil, 290.7s |
+| FIGMA_TOKEN | yo'q — lokal rejim `synced:false` (halol) |
+
+Avval `inst_figma` `figma_sync` ni argumentsiz chaqirib `needs_config` olardi;
+designer esa lokal rejimga o'tmasdi. Endi ikkalasi ham token bo'lmasa lokal
+spec yaratadi, preview PNG qoldiradi va evidence tekshiruvidan o'tadi.
+Haqiqiy Figma faylini sinxronlash uchun `FIGMA_TOKEN` va file key kerak.
+Batafsil: `DEBUG.md` 17-bo'lim.
+
+## 18. 2026-12-03 — Figma tokenisiz lokal dizayn studiyasi
+
+| Tekshiruv | Haqiqiy natija |
+|---|---|
+| Target testlar (figma/universallik/evidence) | 44 passed, 16.59s |
+| `task_ede85a82` (login) | PASS 2.39s; evidence `render.png` 123,169 B, 1600x2037 |
+| `conduit demo figma` | PASS 4s; `task_095fea80`, render 109,724 B |
+| `task_495500f4` (designer dashboard) | PASS 47.08s; render 124,099 B |
+| Preview vizual ko'rik | Real login/dashboard; yashil aksent, mobil frame, chart |
+| SVG / JSON / HTML | Har bir dizaynda 1–2 SVG, spec va preview HTML |
+| Figma cloud | `synced:false` — token yo'q, lekin SVG import qilinadi |
+| Frontend lint / tsc / build | 0 warning / exit 0 / 4/4 static |
+| Backend to'liq (54 modul) | 54/54 yashil, 324.5s |
+| Voice | 68 passed, 13.68s |
+
+`inst_figma` va `designer` endi token talab qilmaydi; preview PNG evidence'ga
+majburiy nusxalanadi. Batafsil: `DEBUG.md` 18-bo'lim.

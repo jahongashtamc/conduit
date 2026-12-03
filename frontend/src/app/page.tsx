@@ -279,7 +279,8 @@ export default function Home() {
 
     const connectWs = () => {
       setWsStatus('connecting');
-      const wsUrl = `ws://${window.location.hostname}:8000/ws/live`;
+      const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${wsProtocol}//${window.location.host}/ws/live`;
       ws = new WebSocket(wsUrl);
 
       ws.onopen = () => {

@@ -81,14 +81,36 @@ def test_figma_local_spec_has_frames_and_tokens(no_tokens, tmp_path, monkeypatch
     assert res["success"] is True
     assert res["mode"] == "local_spec"
     assert res["synced"] is False
+    assert res["preview_ok"] is True
+    assert os.path.isfile(res["preview_path"])
+    assert os.path.getsize(res["preview_path"]) > 10_000
+    assert res["frames"] >= 1
+    assert res["elements"] >= 5
+    assert len(res["svg_paths"]) >= 1
+    assert all(os.path.isfile(path) and os.path.getsize(path) > 200 for path in res["svg_paths"])
+    assert os.path.isfile(res["html_path"])
     spec = json.load(open(res["spec_path"], encoding="utf-8"))
     frame = spec["frames"][0]
     assert (frame["width"], frame["height"]) == (1440, 900)
     assert frame["elements"], "elementlar bo'sh bo'lmasin"
     for element in frame["elements"]:
-        assert {"type", "x", "y", "width", "height", "fill"} <= set(element)
+        assert {"type", "x", "y", "width", "height"} <= set(element)
+        assert isinstance(element["x"], (int, float)) and isinstance(element["y"], (int, float))
+    assert any(element.get("fill") for element in frame["elements"])
     assert {"colors", "spacing", "radius", "typography"} <= set(spec["tokens"])
     assert spec["synced"] is False
+
+
+def test_figma_single_accent_color_is_preserved(tmp_path, monkeypatch):
+    """Bitta rang berilsa ("yashil aksent") u yo'qolmasin: avval standart ko'k
+    palitra bilan almashtirilardi va foydalanuvchi rangi e'tiborsiz qolardi."""
+    monkeypatch.setattr(tools, "_agent_out_dir", lambda agent: str(tmp_path))
+    res = tools.tool_figma_sync(
+        "", "dashboard 1440x900, to'q fon, yashil aksent, sidebar va chart", mode="local"
+    )
+    assert res["success"] is True
+    spec = json.load(open(res["spec_path"], encoding="utf-8"))
+    assert spec["tokens"]["colors"]["primary"] == "#16A34A"
 
 
 def test_figma_api_mode_without_token_is_needs_config(no_tokens):

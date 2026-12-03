@@ -10,6 +10,7 @@ o'sha kafolatni qo'riqlaydi.
 from __future__ import annotations
 
 import os
+import pathlib
 import re
 import sys
 
@@ -32,6 +33,23 @@ IMPLEMENTED = {spec[0] for spec in tools.TOOL_SPECS} | {
 
 def test_agents_list_is_not_empty():
     assert len(AGENTS) >= 15, f"subagentlar topilmadi: {AGENTS}"
+
+
+def test_all_final_pass_writers_use_evidence_gate():
+    backend = pathlib.Path(__file__).resolve().parents[1]
+    writers = (
+        "engine/cli_runner.py", "engine/brain.py", "engine/kernel.py",
+        "scout_executor.py", "inspector_executor.py", "main.py",
+    )
+    for rel in writers:
+        source = (backend / rel).read_text(encoding="utf-8")
+        assert "evidence_gate.finalize_task" in source, f"{rel}: yakuniy PASS darvozadan o'tmaydi"
+
+
+def test_sculptor_contract_is_universal():
+    text = (pathlib.Path(security_guard.SUBAGENTS_DIR) / "sculptor" / "role.md").read_text(encoding="utf-8")
+    for probe in ("hayvon", "transport", "robot", "history/"):
+        assert probe.lower() in text.lower(), f"sculptor roli universal emas: '{probe}' yo'q"
 
 
 def test_contract_contains_mandatory_rules():
@@ -211,3 +229,65 @@ def test_doctor_warns_when_budget_exhausted(tmp_path, monkeypatch):
     assert name == "Resurs byudjeti"
     assert status == "FAIL"
     assert "limit" in detail.lower()
+
+
+def test_zero_resource_limit_is_repaired(tmp_path, monkeypatch):
+    """Startup nol byudjetni tuzatmasa, barcha subagentlar BLOCKED bo'ladi."""
+    import database
+
+    monkeypatch.setattr(database, "DB_PATH", str(tmp_path / "repair.db"))
+    database.init_db()
+    con = database.get_connection()
+    con.execute("UPDATE resource_settings SET max_budget_usd=0, max_tokens=0 WHERE id=1")
+    con.commit()
+    con.close()
+
+    assert database.repair_invalid_resource_limits() is True
+    summary = database.get_resource_summary()
+    assert summary["max_budget_usd"] == 5.0
+    assert summary["max_tokens"] == 1_000_000
+
+
+def test_figma_local_fallback_without_token(tmp_path, monkeypatch):
+    """FIGMA_TOKEN bo'lmasa Figma instrumenti halol lokal spec yaratishi kerak."""
+    import workspace_manager
+
+    monkeypatch.setattr(workspace_manager, "WORKSPACES_ROOT", str(tmp_path / "workspaces"))
+    result = tools.tool_figma_sync(
+        requirement="Login sahifasi 1440x900, ko'k va oq ranglar",
+        mode="local", agent_id="inst_figma",
+    )
+    assert result["success"], result
+    assert result["synced"] is False
+    assert result["mode"] == "local_spec"
+    assert result["preview_ok"] is True
+    assert pathlib.Path(result["preview_path"]).stat().st_size > 10_000
+    assert len(result["svg_paths"]) >= 1
+    spec_path = pathlib.Path(result["spec_path"])
+    assert spec_path.is_file()
+    assert "inst_figma" in result["spec_path"]
+    import json as _json
+    spec = _json.loads(spec_path.read_text(encoding="utf-8"))
+    elements = spec["frames"][0]["elements"]
+    assert len(elements) >= 5, elements
+    assert {e["type"] for e in elements} >= {"frame", "text", "input", "button"}
+
+
+def test_frontend_ws_uses_same_origin_proxy():
+    """Terminal va live WS LAN/HTTPS'da ham ishlashi kerak.
+
+    Avval `ws://<hostname>:8000` hardcoded edi: localhost'da ishlardi, LAN IP
+    yoki HTTPS orqali ochilganda ulanmasdi. Endi Next.js `/ws` ni backendga
+    proxy qiladi va frontend same-origin manzilni ishlatadi.
+    """
+    root = pathlib.Path(__file__).resolve().parents[2]
+    next_config = (root / "frontend" / "next.config.js").read_text(encoding="utf-8")
+    assert "/ws/:path*" in next_config
+    assert "127.0.0.1:8000/ws/:path*" in next_config
+
+    terminal = (root / "frontend" / "src" / "components" / "Window1Terminal.tsx").read_text(encoding="utf-8")
+    live = (root / "frontend" / "src" / "app" / "page.tsx").read_text(encoding="utf-8")
+    assert "window.location.host}/ws/terminal" in terminal
+    assert "window.location.host}/ws/live" in live
+    assert ":8000/ws/" not in terminal
+    assert ":8000/ws/" not in live

@@ -79,7 +79,7 @@ def _days_since(iso_date: Optional[str]) -> Optional[int]:
 
 class DeepXAnalyzer:
     def __init__(self, workspace_root: Optional[str] = None) -> None:
-        self.workspace_root = workspace_root or os.path.abspath(
+        self.workspace_root = workspace_root or os.environ.get("CONDUIT_RESEARCH_ROOT") or os.path.abspath(
             os.path.join(os.path.dirname(__file__), "..", "..")
         )
         self.research_dir = os.path.join(self.workspace_root, "research")

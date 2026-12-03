@@ -1,24 +1,18 @@
 # Designer Planner
 
-Figma dizayn vazifasini aniq rejaga aylantir:
+Figma dizayn vazifasini bitta lokal rejaga aylantir:
 
-1. **Manba**: Figma fayl kaliti (`file_key`) berilganmi yoki foydalanuvchi
-   fayl nomini aytganmi.
-2. **Nima kerak**: ranglar palitrasi / tipografiya / komponentlar / to'liq spec.
-3. **Chiqish formati**: JSON spec (`workspaces/designer/figma_spec.json`) yoki
-   qisqa hisobot.
+1. **Mahsulot turi**: login, dashboard, landing, mobil, do'kon yoki boshqa.
+2. **O'lcham va uslub**: `1440x900`, ranglar, fon, asosiy komponentlar.
+3. **Chiqish**: `preview_path` (PNG), `svg_paths`, `spec_path`, `html_path`.
 
-Reja oxirida buyruq:
+Buyruq (token so'ralmaydi):
 
 ```bash
-python tools.py figma_sync "<file_key>" "<talab tavsifi>"
+python tools.py figma_sync "" "<talab tavsifi>" local
 ```
 
-Misol: `python tools.py figma_sync "ABC123xyz" "login ekrani ranglarini ol"`
+Misol: `python tools.py figma_sync "" "dashboard 1440x900, to'q fon, ko'k va yashil kartalar" local`
 
-**Muhim**: `FIGMA_TOKEN` env o'zgaruvchisi kerak. Token yo'q bo'lsa tool
-`configured: false` qaytaradi — bu holda foydalanuvchidan token so'ra,
-o'zingdan dizayn ma'lumoti to'qima.
-
-Figma'da **MCP toollarini chaqirish taqiqlangan** — faqat `tools.py figma_sync`
-ishlatiladi.
+Reja oxirida **bitta aniq buyruq** bo'lsin. `FIGMA_TOKEN` yoki Figma desktop
+haqida gapirma — ular bu ish uchun kerak emas.

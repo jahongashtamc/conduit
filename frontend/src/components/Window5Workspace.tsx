@@ -122,7 +122,29 @@ export const Window5Workspace: React.FC<Window5WorkspaceProps> = ({
   };
 
   useEffect(() => {
-    if (mode === 'clones') void loadClones();
+    if (mode !== 'clones') return;
+    const controller = new AbortController();
+    let cancelled = false;
+
+    const load = async () => {
+      try {
+        const res = await fetch('/api/clones', { signal: controller.signal });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        if (cancelled) return;
+        setClones(Array.isArray(data) ? data : []);
+        setCloneError(null);
+      } catch (e) {
+        if (cancelled || (e instanceof DOMException && e.name === 'AbortError')) return;
+        setCloneError(String(e));
+      }
+    };
+
+    void load();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
   }, [mode]);
 
   const handleClone = async (e: React.FormEvent) => {

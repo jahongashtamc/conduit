@@ -2,20 +2,16 @@
 
 PASS shartlari:
 
-**Token bor bo'lsa:**
-1. `figma_sync` chiqishida `success: true` va `configured: true`.
-2. Dizayn ma'lumoti bo'sh emas: `colors` yoki `components` ro'yxati mavjud.
-3. `spec_path` berilgan bo'lsa, fayl diskda mavjud va hajmi 0 dan katta.
-
-**Token yo'q bo'lsa:**
-1. `configured: false` yoki `status: "needs_config"` qaytgan.
-2. Foydalanuvchiga token sozlash yo'riqnomasi aniq berilgan.
-3. Bu holda **PASS emas, BLOCKED** — vazifa bajarilmagan, sabab halol ko'rsatilgan.
+1. `figma_sync` chiqishida `success: true` va `preview_ok: true`.
+2. `synced: false` — natija lokal, Figma cloud'ga yozilmagan.
+3. `frames >= 1`, `elements >= 5`.
+4. `preview_path` diskda mavjud va > 10 KB; kamida 1 SVG va JSON spec bor.
+5. Preview haqiqiy layout (login/dashboard/landing), bo'sh yoki matnli karta emas.
 
 Yakuniy tekshiruv:
 
 ```bash
-python tools.py check_goal "<vazifa>" "{\"file_key\": \"<key>\", \"configured\": <true|false>}"
+python tools.py check_goal "<vazifa>" "{\"preview\": \"<png>\", \"spec\": \"<json>\"}"
 ```
 
-Soxta dizayn ma'lumoti — eng og'ir xato. Token yo'qligini yashirmang.
+Soxta dizayn ma'lumoti — eng og'ir xato. `synced: false` ni yashirmang.

@@ -60,7 +60,7 @@ export const DesktopStatusBar: React.FC<DesktopStatusBarProps> = ({
             }`}
           />
           <span className="font-mono text-slate-300">
-            {wsStatus === 'connected' ? 'ONLINE // 127.0.0.1:8000' : 'CONNECTING...'}
+            {wsStatus === 'connected' ? 'ONLINE' : 'CONNECTING...'}
           </span>
         </div>
 

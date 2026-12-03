@@ -2,32 +2,34 @@
 
 ## 1. Bu ishni qilish uchun menda hozir nima yetishmaydi?
 
-Foydalanuvchi ko'zida natija yomonligini bildiradigan aniq sabab yetishmaydi edi; shuning uchun avval artefaktlarni ochib ko'rdim va umumiy kub/grid ekanini dalil bilan tasdiqladim.
+Haqiqiy 3D artefaktlarning qayerda yaratilganini bilish uchun to'liq log yetishmaydi: agent tool chaqiruvlarining JSON natijasi saqlanmagan. Shuning uchun avval kod yo'llarini o'qib, qaysi funksiya qaysi faylni yozishini aniqlandim va etishmaydigan dalil o'rniga tekshiruv funksiyasi yozish rejalandi.
 
 ## 2. Mutaxassis darajasiga yetish uchun nimani bilishim yoki ishlatishim kerak?
 
-PIL chizish va Blender Python sahnasini bilishim, rang/shakl/matn parsingini to'g'ri ajratishim va natijani vizual tekshirishim kerak edi. Regexlardagi tillar farqi (qo'shtirnoq va apostrof) alohida sinov talab qildi.
+Blender headless render, GLB strukturasidagi JSON chunk, Pytest `tmp_path`/`monkeypatch`, FastAPI TestClient va agent loopning VERDICT o'qish tartibini bilishim kerak. Bularning hammasi loyihada mavjud va avvalgi sessiyalarda ishlatilgan; yangi texnologiya o'rganish talab qilinmaydi.
 
-## 3. Unumdorligimni qanday oshiraman (tayyor skill, MCP, kutubxona, skript)?
+## 3. Unumdorligimni qanday oshiraman?
 
-Mavjud `agent-studio` ko'z ko'rish yondashuvi va Playwright screenshot'dan foydalandim. Yangi kutubxona qo'shmadirim; faqat mavjud PIL/Blender va oldingi E2E skriptlarini qayta ishlatdim.
+`read`/`grep` bilan aniq funksiyalarni topish, `gate.py scan` faktlari, 5 mustaqil subagent tanqidi va kichik tajribalar (test qo'lda ishga tushirish) eng samarali usul. Internet qidiruvi mavjud bo'lsa-da, 402 xato berganligi uchun rasmiy hujjatlarni `webfetch` bilan o'qidim va bu MANBALAR.md ga yozildi.
 
 ## 4. Bu loyiha uchun o'zim nimalarni avtomatlashtira olaman?
 
-`parse_visual_spec` va `build_scene_script_from_goal` orqali talab parametrlarini avtomatik olish; testlar rasm va render mazmunini avtomatik tekshiradi. Shuning uchun har yangi talab qo'lda qayta chizilmaydi.
+Tekshiruvni avtomatlashtiraman: `validate_render_image` va `inspect_model_file` chaqirib, agent matni bilan solishtirish; test izolyatsiyasini `tmp_path` bilan avtomatlashtirish; arxivlash hisobotini avtomatik logga yozish. Qo'lda faqat yakuniy E2E vazifa va vizual ko'rik qoladi.
 
-## 5. Jonsiz, yoqimsiz natijadan qanday qochaman? (rangsiz, animatsiyasiz oddiy 2D sayt, yomon UI)
+## 5. Jonsiz, yoqimsiz natijadan qanday qochaman?
 
-Faqat mavjud fayl emas, ko'z bilan ko'rish: ranglar, son, matn va fon mosligini tekshirdim. 2D rasmda soyali kub/shar va kattaroq markaziy yozuv qo'shildi; 3D dagi metallik va fon rangi talabdan olinadi.
+Oddiy kub renderi haqiqiy natija emas; shuning uchun tasvirning ranglar soni, kontrast va o'lchami tekshiriladi, GLB dagi mesh soni talab qilinadi. Foydalanuvchiga natija fayl yo'li va hajmi bilan ko'rsatiladi. Arxivlashda fayl o'chirilmaganligi ochiq aytiladi, shunda natija "g'oyib bo'ldi" degan taassurot qoldirmaydi.
 
 ## 6. Berilgan ishni qanday qilib to'liq va sifatli yetkazaman?
 
-Avval repro, keyin ildiz sabab, minimal kod o'zgarishi, real render/image, vizual tekshiruv, to'liq test va hujjatlar. Natijani faqat "test yashil" deb emas, skrinshot bilan tasdiqlayman.
+Har bir o'zgarish uchun avval fail qiladigan test yozaman, keyin ildiz sababini tuzataman, so'ng butun to'plamni qayta ishga tushiraman. Natijalar TEST.md ga haqiqiy chiqish bilan yoziladi; DEBUG.md da besh maydon to'ldiriladi; `gate.py verify` OK bermaguncha "tayyor" deyilmaydi.
 
 ## 7. Qaysi joyda foydalanuvchi yordami yoki ruxsati shart, qaysi joyda mustaqil ishlay olaman?
 
-Uzbekcha/inglizcha rang va shakl so'zlari lug'atida yo'q so'z bo'lsa, foydalanuvchi aytib berishi kerak. Qolgan hamma joyda — kod, test, render va UI tekshiruvi — mustaqil ishlayman. Global config/auth/MCP ga tegmayman.
+Foydalanuvchi doirani tasdiqladi; keyin to'liq REJA ko'rsatilib, alohida "ha" olinadi. Reja o'zgarsa qayta tasdiq so'raladi. Kod o'zgartirish, test yozish va hujjatlarni yangilash mustaqil bajariladi; xavfli o'chirish yoki tashqi xizmat kalitlariga tegish uchun ruxsat so'ralmaydi, chunki ular rejaga kirmaydi.
 
 ## 8. Kamchiliklar
 
-yetishmaydi: yangi tillardagi rang nomlari -> qanday olaman: foydalanuvchi yoki rasmiy lug'at -> holat: hozircha faqat o'zbek/ingliz/hex; yetishmaydi: haqiqiy AI text-to-image modeli -> qanday olaman: foydalanuvchi ruxsati bilan qo'shish -> holat: qo'shilmadi, deterministik PIL yetarli; yetishmaydi: vizual quality metric -> qanday olaman: ko'z bilan tekshiruv + test -> holat: bajarildi.
+yetishmaydi: agent tool natijalari logda saqlanmaydi -> qanday olaman: verifikator haqiqiy fayllarni o'qib, natijani DB ga yozadi -> holat: rejalashtirildi, hali kod yozilmadi
+yetishmaydi: testlar ishchi papkaga yozadi -> qanday olaman: tmp_path va monkeypatch bilan izolyatsiya qilaman -> holat: rejalashtirildi, hali kod yozilmadi
+yetishmaydi: besh mustaqil tanqid natijasi -> qanday olaman: parallel subagentlarga alohida roller beraman -> holat: boshlandi, natijalar kutilmoqda

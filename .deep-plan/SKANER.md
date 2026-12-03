@@ -1,50 +1,48 @@
-# SKANER
+# SKANER — Conduit, 2026-12-02
 
-Avtomatik faktlar `gate.py scan` dan. Pastdagi bo'limlarni agent o'zi kodni o'qib to'ldiradi.
+Avtomatik faktlar `gate.py scan` dan olinadi; pastdagi xulosalar kodni o'qib yozildi.
 
 <!-- AUTO:START -->
 ## Avtomatik faktlar
 
-- Fayllar (skaner qilingan): 10697
-- Tillar (fayl soni / qator): .ts 7287/2111624, .py 273/51902, .java 56/13953, .c 41/1375, .html 25/16449, .tsx 24/8817
-- Manifest va sozlama fayllari: .gitignore, README.md, backend\package.json, backend\requirements.txt, clones\rea\.gitignore, clones\rea\README.md, clones\rea\assets\README.md, clones\rea\docs\README.md, clones\rea\licenses\README.md, clones\rea\native\windows\README.md, clones\rea\package.json, clones\rea\scripts\verify-tools\skills\package.json, clones\rea\scripts\verify\advertised-schemas\requirements.txt, clones\rea\tests\conformance\README.md, clones\rea\tests\conformance\ghidra\README.md, clones\rea\tests\conformance\psp\Makefile, clones\rea\tests\conformance\readiness\electron\package.json, clones\rea\tests\conformance\readiness\javascript-cli\package.json, clones\rea\tests\fixtures\abiword\README.md, clones\rea\tests\fixtures\android\jni-bindings\README.md, clones\rea\tests\fixtures\android\r8-mapping\README.md, clones\rea\tests\fixtures\devicetree-reservations\README.md, clones\rea\tests\fixtures\elf-extended-symbols\README.md, clones\rea\tests\fixtures\elf-gnu-unique\README.md, clones\rea\tests\fixtures\elf-rel-addends\README.md, clones\rea\tests\fixtures\fit-producer\README.md, clones\rea\tests\fixtures\freecad\README.md, clones\rea\tests\fixtures\golden\README.md, clones\rea\tests\fixtures\graphql\README.md, clones\rea\tests\fixtures\inkscape\README.md, clones\rea\tests\fixtures\javascript-endpoint-capture\README.md, clones\rea\tests\fixtures\libreoffice-runs\README.md, clones\rea\tests\fixtures\libreoffice\README.md, clones\rea\tests\fixtures\lz4-distance\README.md, clones\rea\tests\fixtures\native-macos\archive-xml-encoding\README.md, clones\rea\tests\fixtures\native-macos\dyld-inventory\README.md, clones\rea\tests\fixtures\native-macos\lipo-same-cpu\README.md, clones\rea\tests\fixtures\native-macos\load-command-text-values\README.md, clones\rea\tests\fixtures\nativeaot-producer\README.md, clones\rea\tests\fixtures\openapi\README.md, clones\rea\tests\fixtures\pcap\README.md, clones\rea\tests\fixtures\pe-icon-producer\README.md, clones\rea\tests\fixtures\playwright-trace\README.md, clones\rea\tests\fixtures\protobuf-scalars\README.md, clones\rea\tests\fixtures\riscv-initializers\README.md, clones\rea\tests\fixtures\safetensors-producer\README.md, clones\rea\tests\fixtures\wasm\README.md, clones\rea\tests\support\analysis-efficiency\README.md, clones\rea\third_party\README.md, clones\rea\third_party\evmole\README.md, clones\rea\third_party\pwndbg\README.md, clones\rea\third_party\pwntools\README.md, clones\rea\third_party\wabt\README.md, clones\rea\third_party\web-network-captures\README.md, clones\rea\tsconfig.json, clones\rea\website\README.md, clones\rea\website\locales\README.md, clones\rea\website\public\examples\notes-electron\package.json, clones\rea\website\requirements.txt, frontend\package.json, frontend\tsconfig.json, voice\.gitignore
-- Kirish nuqtalari (taxminiy): backend\main.py, clones\rea\src\resources\index.ts, clones\rea\tests\conformance\readiness\electron\main.js, clones\rea\tests\conformance\readiness\javascript-cli\index.js, clones\rea\website\public\index.html, clones\rea\website\public\assets\main.js
-- Eng katta fayllar: clones\rea\src\ghidra\GhidraProvider.behavior.test.ts (7642), clones\rea\bridge\ghidra\ReaGhidraBridge.java (6825), clones\rea\src\artifacts\ReleaseExposureReader.test.ts (6033), clones\rea\tests\boundary\providers\GdbSessionManagerCoverage.test.ts (4224), clones\rea\src\application\javascript\JavaScriptArtifactPathResolution.test.ts (3869)
-- Test fayllari: 4753
+- Fayllar (skaner qilingan): 1008
+- Tillar (fayl soni / qator): .py 218/39472, .tsx 24/8861, .html 7/189, .ts 4/520, .js 3/82, .sh 1/72
+- Manifest va sozlama fayllari: .gitignore, README.md, backend\package.json, backend\requirements.txt, backend\tests\manual\README.md, frontend\package.json, frontend\tsconfig.json, voice\.gitignore
+- Kirish nuqtalari (taxminiy): backend\main.py
+- Eng katta fayllar: backend\tools.py (3233), backend\engine\cli_runner.py (1965), backend\main.py (1750), backend\database.py (1499), backend\app_adapter.py (1445)
+- Test fayllari: 70
 - CI (.github/workflows): bor
-- Git: oxirgi commit: 65a2d3c docs: record the fake-pass class and instrument fixes; o'zgartirilgan fayllar: 48
+- Git: oxirgi commit: 32c1901 feat: avtonom video montaj, universal agent kontrakti, xavfsizlik skani; o'zgartirilgan fayllar: 56
 - TODO/FIXME/HACK/XXX belgilari: 0
-- MAXFIY QIYMAT GUMONI: 338 ta (qiymat ko'rsatilmaydi):
-  - API kalit (sk-...): backend\inspector_executor.py:80
+- MAXFIY QIYMAT GUMONI: 7 ta (qiymat ko'rsatilmaydi):
   - API kalit (sk-...): backend\inspector_executor.py:82
+  - API kalit (sk-...): backend\inspector_executor.py:84
   - API kalit (sk-...): backend\tests\test_security.py:51
   - API kalit (sk-...): backend\tests\test_security.py:53
-  - Kodga yozilgan parol/kalit: clones\rea\bridge\agentenv\test_capture.py:294
-  - Kodga yozilgan parol/kalit: clones\rea\bridge\agentenv\test_capture.py:352
-  - Kodga yozilgan parol/kalit: clones\rea\bridge\agentenv\test_capture.py:362
-  - Kodga yozilgan parol/kalit: clones\rea\bridge\agentenv\test_capture.py:379
-  - Kodga yozilgan parol/kalit: clones\rea\bridge\agentenv\test_capture.py:384
-  - Kodga yozilgan parol/kalit: clones\rea\bridge\agentenv\test_capture.py:391
+  - API kalit (sk-...): backend\tests\test_security_scan.py:18
+  - Kodga yozilgan parol/kalit: backend\tests\test_security_scan.py:18
+  - Kodga yozilgan parol/kalit: backend\tests\test_security_scan.py:121
 - Xavfli naqshlar (qo'lda tekshirish kerak):
-  - eval/exec: 631 ta, masalan backend\live_browser.py:82, backend\live_browser.py:85, backend\live_browser_session.py:107
-  - SQL satrni birlashtirish: 71 ta, masalan _probe_api_write.py:53, _probe_api_write.py:55, backend\database.py:1420
-  - jim except (xatoni yutadi): 54 ta, masalan conduit.py:54, conduit.py:367, conduit.py:501
-  - shell=True / os.system: 6 ta, masalan .opencode\skills\webapp-testing\scripts\with_server.py:68, .opencode\skills\webapp-testing\scripts\with_server.py:71, backend\app_adapter.py:497
-  - innerHTML / dangerouslySetInnerHTML: 1 ta, masalan frontend\src\components\Window1Terminal.tsx:130
+  - jim except (xatoni yutadi): 129 ta, masalan conduit.py:57, conduit.py:370, conduit.py:622
+  - shell=True / os.system: 10 ta, masalan .opencode\skills\webapp-testing\scripts\with_server.py:68, .opencode\skills\webapp-testing\scripts\with_server.py:71, backend\app_adapter.py:839
+  - eval/exec: 10 ta, masalan backend\live_browser.py:82, backend\live_browser.py:85, backend\live_browser_session.py:107
+  - SQL satrni birlashtirish: 6 ta, masalan backend\pipeline.py:283, backend\pipeline.py:320, backend\tests\test_bosqich2.py:56
+  - innerHTML / dangerouslySetInnerHTML: 2 ta, masalan frontend\src\app\layout.tsx:47, frontend\src\components\Window1Terminal.tsx:130
+  - verify=False (SSL o'chirilgan): 1 ta, masalan backend\tests\test_security_scan.py:22
 <!-- AUTO:END -->
 
 ## 1. Tuzilma va asosiy oqim
 
-`task_goal` → `app_adapter.parse_visual_spec()` → `build_scene_script_from_goal()` / `tools.tool_gen_image()` → `workspaces/*` artefaktlari → `backend/static/screenshots` → UI. Sifat shu zanjirning boshida hal qilinadi: agar talab parametrlari o'qilmasa, keyingi barcha qadamlar chiroyli, lekin noto'g'ri natija ishlab chiqaradi.
+`backend/main.py` API ni ochadi; `backend/engine/kernel.py` maqsadga qarab agent tanlaydi va "3d/model/blender/render/mesh/sahna" so'zlari uchun `sculptor` ni ajratadi. `backend/engine/cli_runner.py::run_real_agent_loop` agentga prompt yuboradi, uning chiqishidagi `VERDICT:` satrini oxirgi natija sifatida o'qiydi va uni DB hamda broadcast ga yozadi. `backend/app_adapter.py` Blender uchun wrapper yaratadi: agent kodi bajarilganda render kechiktiriladi, so'ng bitta render qilinadi va `NEXUS_RENDER_META` chop etiladi. `backend/tools.py::tool_blender_headless` shu adapterga chaqiruv; `check_goal` evidence tekshiradi, lekin faqat chaqirilsa. `backend/workspace_manager.py` agent papkalarini va `history/` arxivini boshqaradi. Muammo shundaki, natijaning haqiqiyligi agent matniga bog'liq, vosita chiqishiDBga yetib bormaydi.
 
 ## 2. Zaif va xavfli joylar
 
-Eski holatda `cli_runner` kub/sharni hardcoded yaratadi, `tool_gen_image` hash bilan tasodifiy grid chizadi, checker faqat fayl borligini tekshiradi. Bu tasdiqlangan: ochilgan artefaktlar umumiy kub, grid va testsrc edi. Endi barcha vizual yo'nalishlar bir xil spec dan o'qiladi; matn va rang lug'atga asoslanadi.
+`cli_runner.py` taxminan 1213–1227-satrlarda agentning o'z VERDICT matnini tasdiqlovsiz qabul qiladi — bu asosiy alomat ildizi. `backend/tests/test_faza4_adapters_and_sculptor.py` taxminan 106, 169, 193-satrlarda `execute_blender_headless` va `/api/adapter/blender` ni ishchi `workspaces/sculptor/` ga yozadi; `app_adapter.py` taxminan 1085–1090 da `render_snapshot.png` va `generate_model.py` ni har chaqiruvda ustiga yozadi, shuning uchun testlar real izlarni o'chiradi. `tools.py::tool_check_goal` faqat `render`/`model` kalitlari berilsa ishlaydi, asosiy loop esa bunday kalitlarni bermaydi. `cli_runner.py` taxminan 1101–1105 da har sculptor vazifasi boshida fayllarni arxivlaydi; bu 20:11 dagi robot vazifasiga sabab bo'lmagan (funksiya 12/2 10:22 da qo'shilgan), lekin foydalanuvchi uchun kutilmagan xatti-harakat bo'lishi mumkin. Skanner ko'rsatgan 116 jim `except`, 10 `shell=True/os.system`, 8 `eval/exec`, 6 SQL satr birlashtirish gumonlari; ular bu muammoning ildizi emas, lekin keyingi audit uchun ro'yxatda qoladi.
 
 ## 3. Test va sifat holati
 
-`pytest backend/tests -q` → 186 passed, 2 skipped; yangi `test_visual_spec_quality.py` → 3 passed; `compileall 0`, `doctor 0 FAIL`, `tsc/build/lint 0`. Ko'z bilan tekshiruv: 2D `spec_image.png` va 3D `render_snapshot.png` talabga mos (rang, shakl, son, NEXUS yozuvi, tungi fon).
+Avvalgi sessiyalarda backend 46/46 modul yashil bo'lgan (~264.5s), voice 68 test o'tgan, frontend lint/tsc/build OK (1 react-hooks ogohlantirish). Ammo bu testlar ishchi papkaga yozganligi uchun yashil natija ishchi holatni buzgan. `task_c444c18b` DB da PASS, evidence "201808 bytes, 60 meshes", lekin diskda na GLB, na skript yo'q; `render_snapshot.png` test yaratgan oddiy kub (1,174,909 bayt). Ya'ni mavjud testlar muammoni ushlamagan. Keyingi qadam: tuzatishdan oldin fail qiladigan regressiya testlari va keyin to'liq qayta ishga tushirish.
 
 ## 4. Bilmaydigan va tekshirilmagan joylar
 
-Yangi tillardagi rang/shakl nomlari lug'atda yo'q; tashqi text-to-image modeli ishlatilmadi (ruxsat yo'q). Foydalanuvchi «yomon» degan eski natijalarning barcha skrinshotlari saqlanmagan; shuning uchun hozirgi tuzatish ochib ko'rilgan uchta asosiy artefaktga asoslangan. Global config/auth/MCP tegmadi.
+Agent tool chaqiruvlarining to'liq JSON natijasi logda saqlanmagan, shuning uchun robot vazifasida vosita haqiqatda nima qaytarganini tiklab bo'lmaydi. Vaqt soatlaridagi 10 soatlik farq (DB 20:11, fayl 10:18) sababini aniq izohlaydigan dalil yo'q; shuning uchun freshlik uchun `mtime` ga tayanib bo'lmaydi. `check_goal` ning barcha chaqiruv joylari to'liq o'qilmadi; faqat asosiy loopda chaqirilmasligi tasdiqlandi. Frontend tomoni bu muammoga ta'sir qilmaydi, lekin oxirida build buzilmaganligini tekshirish kerak.

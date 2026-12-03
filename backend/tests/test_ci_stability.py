@@ -94,13 +94,19 @@ def test_database_path_is_configurable():
     import database
 
     original = database.DB_PATH
+    original_env = os.environ.get("CONDUIT_DB_PATH")
     custom = os.path.join(os.path.dirname(__file__), "..", "..", "_probe_db_path.db")
     os.environ["CONDUIT_DB_PATH"] = custom
     try:
         reloaded = importlib.reload(database)
         assert os.path.abspath(reloaded.DB_PATH) == os.path.abspath(custom)
     finally:
-        os.environ.pop("CONDUIT_DB_PATH", None)
+        # Izolyatsiya fixturasi ham shu env orqali temp bazani ushlab turadi:
+        # uni butunlay o'chirish DB_PATH ni ishlab chiqarish bazasiga qaytaradi.
+        if original_env is None:
+            os.environ.pop("CONDUIT_DB_PATH", None)
+        else:
+            os.environ["CONDUIT_DB_PATH"] = original_env
         importlib.reload(database)
         assert database.DB_PATH == original, "DB_PATH tiklanmadi"
 

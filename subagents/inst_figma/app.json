@@ -3,11 +3,11 @@
   "name": "Figma Instrument",
   "display_name_uz": "Figma Instrument",
   "display_name_en": "Figma Instrument",
-  "role_desc_uz": "Figma REST API: dizayn fayl ma'lumotlari va sync — desktop ilova kerak emas.",
-  "role_desc_en": "Figma REST API: dizayn fayl ma'lumotlari va sync — desktop ilova kerak emas.",
+  "role_desc_uz": "Lokal Figma-import dizayn: ko'p ekranli SVG, JSON spec, HTML va PNG preview — token kerak emas.",
+  "role_desc_en": "Local Figma-import design: multi-screen SVG, JSON spec, HTML and PNG preview — no token required.",
   "target_app": "Figma Instrument",
   "status": "active",
   "icon": "PenTool",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "type": "instrument"
 }

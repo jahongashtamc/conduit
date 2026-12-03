@@ -1,50 +1,29 @@
-# LOYIHA
+# LOYIHA — Conduit agent natijalarini haqiqiy dalil bilan tasdiqlash
 
-## 1. MVP talablari nima?
+## 1. MVP talablari [QIDIRUV]
 
-Foydalanuvchi shikoyati: "bug'lar juda ko'p, toollar va terminal qismi barcha
-funksiyalar talabga javob bermaydi". MVP: (1) har bir tool (`list_tools` 22 ta)
-haqiqiy chaqiruvda ishlashi va **haqiqiy artefakt** qaytarishi; (2) terminal
-(PTY/xterm) barcha asosiy amallarni bajarishi: buyruq, kirill matn, xato,
-Ctrl+C bekor qilish, tarix, ko'p qatorli chiqish, resize, qayta ulanish;
-(3) barcha API endpointlar 5xx bermasligi va noto'g'ri kiritishni rad etishi;
-(4) UI 0 konsol xatosi va 0 gorizontal overflow bilan ishlashi; (5) subagent
-zanjiri (routing -> doer -> checker) haqiqiy fayl bilan PASS berishi.
-Tekshiruv: har qatlam uchun dalil jadvali (TEST.md).
+Minimal ishlaydigan tizim: agent bergan yakuniy natija matniga emas, diskdagi haqiqiy artefaktlarga asoslanadi. Har bir 3D vazifa uchun yangi PNG renderi va yangi GLB fayli mavjud bo'lishi, ular o'qilishi va agent da'vo qilgan hajm/mesh soni bilan mos kelishi shart. Mos kelmasa vazifa PASS bo'lmaydi, foydalanuvchiga aniq sabab ko'rsatiladi. Testlar ishchi papka va ishchi bazaga yozmasligi kerak. Manbalar MANBALAR.md da.
 
-## 2. Foydalanuvchi aynan nimani xohlaydi va qanday ishlashi kerak?
+## 2. Foydalanuvchi aynan nimani xohlayapti va qanday ishlashi kerak? [FOYDALANUVCHIDAN SO'RA]
 
-Foydalanuvchi terminalni ochsa, buyruq yozsa — ishlashi kerak; Ctrl+C bilan
-uzoq buyruqni to'xtata olishi; kirill matn yozishi. `conduit run <agent>` bersa
-— haqiqiy artefakt chiqishi. Xato bo'lsa — aniq sabab, 500 emas.
+Foydalanuvchi o'zbekcha yozdi: 3D model yaratish sekin va yomon, keyin "universal emas", so'ng "@deep-plan avvalo muammolar juda kop ku" dedi. U "hammasini" tuzatishni tanladi va keyingi savolga "Ha, shu" deb javob berdi. Demak, u soxta "tayyor" xabarini emas, haqiqiy fayl ko'rsatadigan, har xil mavzuda ishlaydigan, xatosini ochiq aytadigan tizim xohlaydi.
 
-## 3. Qismlar, oqim va eng kichik ishlaydigan qism
+## 3. Loyiha qismlarga qanday bo'linadi va eng kichik ishlaydigan qism qaysi?
 
-Qatlamlar: (a) xom PTY (pywinpty), (b) WS qatlami, (c) xterm.js UI, (d) tools.py,
-(e) FastAPI endpointlar, (f) router -> cli_runner -> subagent. Eng kichik
-ishlaydigan qism: xom PTY'da Ctrl+C. U ishlamasa terminal "o'lik" bo'ladi.
+`cli_runner.py` agent javobini o'qiydi, `app_adapter.py` Blender scriptini bajaradi va PNG yozadi, `tools.py` GLB/evidence tekshiradi, `workspace_manager.py` papkalarni boshqaradi, DB esa natijani saqlaydi. Eng kichik qism: bitta 3D vazifa oxirida `validate_render_image` va `inspect_model_file` chaqirib, natijani DB ga yozish. Bu qism ishlamasa, qolgan barcha yaxshilashlar bekor ketadi, shuning uchun avval shundan boshlanadi.
 
-## 4. Har funksiya uchun eng qisqa to'g'ri yechim
+## 4. Har funksiya uchun eng qisqa to'g'ri yechim qaysi?
 
-Yangi kutubxona yo'q. pywinpty'ning `sendintr()` va `PYWINPTY_BACKEND=1`
-(ConPTY) ishlatiladi. Kodlash uchun `encoding="utf-8"` + bola muhitiga
-`PYTHONIOENCODING`. Artefakt tekshiruvi uchun fayl mavjudligi + hajm.
+Yangi katta framework kerak emas: loyihada `validate_render_image`, `inspect_model_file`, `check_goal` va `archive_generated_artifacts` allaqachon bor. Eng qisqa yechim ularni majburiy chaqiradigan kichik verifikator funksiyasi va test izolyatsiyasi uchun `tmp_path` fixtures. Bu usullar allaqachon o'rnatilgan Python/Pytest/Blender stack ichida ishlaydi, yangi paket o'rnatish talab qilinmaydi.
 
-## 5. O'xshash mahsulotlar va ustunliklar
+## 5. Bozorda o'xshashlari bormi? Qaysi ustunliklarni taklif qila olaman?
 
-ConPTY — Windows'ning rasmiy PTY API'si (Windows 10 1809+). Alternativa
-`pywinpty` (o'ralgan) yoki `conpty` to'g'ridan-to'g'ri. Conduit afzalligi:
-deterministik tekshiruv (fayl + hajm + check_goal), UI monitoring.
+Agentlar natijasini vosita chiqishi bilan tasdiqlash keng tarqalgan amaliyot: rasmiy agent qo'llanmada natijani tool natijalaridan olish tavsiya qilinadi; Pytest har test uchun alohida `tmp_path` beradi; OWASP kiritilgan ma'lumotni ishonchli deb bilmaslikni talab qilinadi. Bizning ustunlik (TAKLIF, tasdiqlanmagan): agentning o'z da'vosi emas, diskdag artefakt asosida FAIL qo'yish. Bu taklif faqat foydalanuvchi ma'qullaganda qo'shiladi.
 
-## 6. Kiberxavfsizlik
+## 6. Kiberxavfsizlik tomondan nimalar qilinishi kerak?
 
-Shell inyeksiyasi: agent buyrug'i tokenlar bo'yicha tekshiriladi
-(`;&|`$()<>\n` taqiqlangan). URL: faqat http/https, foydalanuvchi/parol
-taqiqlangan, TLD tekshiriladi. Terminal javoblari (DA/DSR) filtrlangan.
-Fayl yo'llari workspace chegarasida.
+Agent bergan fayl yo'li to'g'ridan-to'g'ri o'qilmasligi kerak: faqat ishchi papka ichidagi, tasdiqlangan kengaytma va katta bo'lmagan fayllar qabul qilinadi. GLB JSON chunki cheklangan hajmda o'qiladi, symlink va papkadan chiqish rad etiladi. Testlar vaqtinchalik papka va alohida DB ishlatadi, shuning uchun ishchi ma'lumot buzilmaydi. Maxfiy kalitlar logga yozilmaydi; manbalar MANBALAR.md da.
 
-## 7. Tayyorlik mezonlari
+## 7. "Tayyor" deyish mezoni nima?
 
-Har topilgan nuqson: (a) haqiqiy reproduksiya, (b) ildiz sabab yozilgan,
-(c) regressiya testi (mutation bilan tekshirilgan), (d) to'liq to'plam yashil,
-(e) jonli dalil. `gate.py verify` OK.
+`gate.py check` va `gate.py verify` OK berishi; tuzatishdan oldin fail qiladigan regressiya testlari qo'shilishi; to'liq backend testlari yashil bo'lishi; voice va frontend tekshiruvlari buzilmasligi; real E2E vazifada PNG va GLB diski mavjud bo'lib, DB da haqiqiy hajm/mesh yozilishi; arxivlash xabari foydalanuvchiga ko'rinishi. Tekshirilmagan narsa "tekshirilmadi" deb yoziladi.

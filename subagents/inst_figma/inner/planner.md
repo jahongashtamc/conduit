@@ -1,25 +1,22 @@
 # Figma Instrument Planner
 
-Vazifani tool chaqiruviga aylantir:
+Vazifani bitta lokal dizayn buyrug'iga aylantir:
 
-1. **Nima kerak**: foydalanuvchi qanday artefakt so'rayapti (rasm / video / 3D render /
-   skrinshot / dizayn ma'lumoti).
-2. **Tool tanlash**: bu agent faqat bitta asosiy dvigatel bilan ishlaydi —
-   `figma_sync`. Boshqa tool chaqirish taqiqlangan.
-3. **Argumentlar**: quyidagi sintaksisga aniq moslashtir:
+1. **Nima kerak**: qaysi ekran turi (login, dashboard, mobil, landing, do'kon),
+   o'lcham (masalan `1440x900`), ranglar va asosiy komponentlar.
+2. **Rejim**: har doim `local` — `FIGMA_TOKEN` so'ralmaydi va kutilmaydi.
+3. **Buyruq**:
    ```bash
-   python tools.py figma_sync [file_key] ["talab tavsifi"]
+   python tools.py figma_sync "" "<talab tavsifi>" local
    ```
-4. **Chiqish fayli**: qayerda saqlanadi va nomi nima.
-
-Figma REST API orqali dizayn fayli ma'lumotlarini oladi (ranglar, komponentlar, matn stillari). Token bo'lmasa halol `needs_config` qaytaradi.
-
-`FIGMA_TOKEN` env o'zgaruvchisi kerak. Token yo'q bo'lsa tool `configured: false` qaytaradi — bu holda PASS berma, foydalanuvchiga token sozlash kerakligini ayt. Desktop Figma ilovasi shart emas.
+4. **Kutilgan chiqish**: `preview_path` (PNG), `svg_paths` (SVG ro'yxati),
+   `spec_path` (JSON), `html_path`, `frames`, `elements`, `synced: false`.
 
 Misol:
 
 ```bash
-python tools.py figma_sync "ABC123xyz" "login ekrani ranglari"
+python tools.py figma_sync "" "zamonaviy login sahifasi, to'q fon, ko'k tugma, 1440x900" local
 ```
 
 Reja oxirida **bitta aniq buyruq** bo'lsin — model uni o'zgartirmasdan bajaradi.
+Token yoki Figma desktop haqida gapirma.

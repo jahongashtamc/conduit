@@ -44,6 +44,7 @@ def test_skills_crud_and_conflict_detection():
     assert res_test.status_code == 200
     test_out = res_test.json()
     assert test_out["status"] == "PASS"
+    assert test_out["success"] == (test_out["status"] == "PASS")
     assert test_out["tested_with_agent"] == "scout"
 
     # 4. Toggle skill
@@ -112,6 +113,12 @@ def test_resource_limits_and_budget_enforcement():
     })
     res_restored = client.get("/api/resources").json()
     assert res_restored["is_blocked"] is False
+
+def test_resource_limit_rejects_zero():
+    """Nol limit butun tizimni bloklab qo'ymasin."""
+    res = client.post("/api/resources/limit", json={"max_budget_usd": 0, "max_tokens": 0})
+    assert res.status_code == 422
+
 
 def test_approvals_queue_dangerous_and_approve_all():
     appr_id1 = f"appr_dang_{uuid.uuid4().hex[:6]}"

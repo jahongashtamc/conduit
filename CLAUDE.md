@@ -41,7 +41,7 @@ instrumentlarni chaqiradi. To'liq sxema uchun `python tools.py list_tools`:
 - `python tools.py blender_video script.py [out.mp4] [fps]` — Haqiqiy Blender animatsiya videosini render qiladi.
 - `python tools.py blender_anim_scene goal [seconds] [out.mp4] [fps]` — Vazifa matnidan 3D animatsiya MP4 (kamera orbitasi) render qiladi — bpy skript yozish shart emas.
 - `python tools.py runscript subagent script.py code` — Izolyatsiyalangan workspace'da skript bajaradi.
-- `python tools.py figma_sync [file_key] [requirement]` — Figma REST API'dan haqiqiy fayl ma'lumotlarini oladi.
+- `python tools.py figma_sync [file_key] [requirement] [local]` — Figma dizayn: lokal SVG/JSON/HTML/PNG yoki token bilan REST ma'lumotlari.
 - `python tools.py gen_image prompt [w] [h] [out]` — Haqiqiy PNG rasm yaratadi.
 - `python tools.py video_render spec_with_clip_paths [seconds] [audio_path] [--transition nom] [--music fayl]` — Haqiqiy kirish kliplaridan MP4 montaj qiladi (xfade o'tishlar, musiqa/ducking bilan).
 - `python tools.py anim_render keyframes_json [seconds]` — Haqiqiy GIF animatsiya yaratadi.
@@ -122,11 +122,11 @@ Har bir buyruq `--json` bilan JSON chiqaradi (agent o'qishi uchun qulay):
 ## Senga bog'langan subagent-tool'lar
 
 - `conduit_run_animator` (animator): Harakatli grafika, keyframe animatsiya va render
-- `conduit_run_designer` (designer): UI/UX dizayn tizimlari, Figma spec va maketlar
+- `conduit_run_designer` (designer): Lokal Figma-import UI/UX dizayni: ko'p ekranli SVG, spec, HTML va PNG preview
 - `conduit_run_editor` (editor): Videomontaj, timeline qirqish, rang berish va render
 - `conduit_run_inspector` (inspector): Tizim auditi, testlar va PASS/FAIL tekshiruvchi
 - `conduit_run_inst_blender` (inst_blender): Blender bpy headless dvigateli: 3D model, sahna va render — GUI'siz, kod orqali.
-- `conduit_run_inst_figma` (inst_figma): Figma REST API: dizayn fayl ma'lumotlari va sync — desktop ilova kerak emas.
+- `conduit_run_inst_figma` (inst_figma): Lokal Figma-import dizayn: ko'p ekranli SVG, JSON spec, HTML va PNG preview — token kerak emas.
 - `conduit_run_inst_image` (inst_image): PIL tasvir dvigateli: prosedural rasm/tekstura PNG yaratish (deterministik seed).
 - `conduit_run_inst_video` (inst_video): FFmpeg dvigateli: kadrlardan MP4 video va keyframe animatsiya (GIF/MP4) yaratish.
 - `conduit_run_inst_web` (inst_web): Brauzer va qidiruv: veb qidiruv (DuckDuckGo), sahifa skrinshoti va o'zaro amallar.

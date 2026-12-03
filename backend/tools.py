@@ -13,6 +13,7 @@ import subprocess
 import shutil
 import hashlib
 import math
+import pathlib
 import random
 import re
 import time
@@ -48,7 +49,7 @@ TOOL_SPECS = (
     ("blender_video", ("blender_video", "blender_anim"), "script.py [out.mp4] [fps]", "Haqiqiy Blender animatsiya videosini render qiladi."),
     ("blender_anim_scene", ("blender_anim_scene", "anim_scene"), "goal [seconds] [out.mp4] [fps]", "Vazifa matnidan 3D animatsiya MP4 (kamera orbitasi) render qiladi — bpy skript yozish shart emas."),
     ("runscript", ("runscript", "run_script"), "subagent script.py code", "Izolyatsiyalangan workspace'da skript bajaradi."),
-    ("figma_sync", ("figma_sync", "figma"), "[file_key] [requirement]", "Figma REST API'dan haqiqiy fayl ma'lumotlarini oladi."),
+    ("figma_sync", ("figma_sync", "figma"), "[file_key] [requirement] [local]", "Figma dizayn: lokal SVG/JSON/HTML/PNG yoki token bilan REST ma'lumotlari."),
     ("gen_image", ("gen_image", "genimage", "paint"), "prompt [w] [h] [out]", "Haqiqiy PNG rasm yaratadi."),
     ("video_render", ("video_render", "video"), "spec_with_clip_paths [seconds] [audio_path] [--transition nom] [--music fayl]", "Haqiqiy kirish kliplaridan MP4 montaj qiladi (xfade o'tishlar, musiqa/ducking bilan)."),
     ("anim_render", ("anim_render", "animate"), "keyframes_json [seconds]", "Haqiqiy GIF animatsiya yaratadi."),
@@ -620,10 +621,19 @@ def _task_started_at() -> Optional[float]:
 def _fresh_evidence_issue(evidence: dict, screenshot_paths: list) -> Optional[str]:
     """Dalil joriy vazifa boshlanganidan keyin yaratilganini tekshiradi.
 
-    Env belgilanmagan bo'lsa (mustaqil CLI chaqiruv) vaqt nazorati ishlamaydi,
-    lekin fayl mavjudligi tekshiruvi doim ishlaydi.
+    Server yozgan marker mavjud bo'lsa, fayl vaqti ``st_mtime_ns`` bilan
+    solishtiriladi — DB ISO matni yoki soat farqiga ishonilmaydi.
     """
-    started = _task_started_at()
+    marker_ns = None
+    task_id = evidence.get("task_id") if isinstance(evidence, dict) else None
+    workspace = evidence.get("workspace") if isinstance(evidence, dict) else None
+    if task_id and workspace:
+        try:
+            import evidence_gate
+            marker_ns = evidence_gate.task_start_ns(str(task_id), str(workspace))
+        except (ImportError, OSError, ValueError):
+            marker_ns = None
+    started = _task_started_at() if marker_ns is None else marker_ns / 1_000_000_000
     if started is None:
         return None
 
@@ -639,7 +649,10 @@ def _fresh_evidence_issue(evidence: dict, screenshot_paths: list) -> Optional[st
 
     existing = [p for p in screenshot_paths if isinstance(p, str) and os.path.isfile(p)]
     if existing:
-        stale = [p for p in existing if os.path.getmtime(p) < started - 5]
+        if marker_ns is not None:
+            stale = [p for p in existing if os.stat(p).st_mtime_ns < marker_ns - 5_000_000_000]
+        else:
+            stale = [p for p in existing if os.path.getmtime(p) < started - 5]
         if stale:
             return f"Dalil eski: {len(stale)} ta fayl joriy vazifadan oldin yaratilgan."
         return None
@@ -1006,7 +1019,7 @@ def tool_run_script(subagent: str, script_name: str, code: str = None, language:
     except Exception as e:
         return {"success": False, "tool": "runScript", "error": str(e)}
 
-def tool_figma_sync(file_key: str = "", requirement: str = "", mode: str = "api") -> dict:
+def tool_figma_sync(file_key: str = "", requirement: str = "", mode: str = "api", agent_id: str = "designer") -> dict:
     """Figma REST API'dan haqiqiy fayl ma'lumotlarini oladi.
 
     Token yoki file key yo'q bo'lsa `needs_config` qaytaradi; soxta spec yo'q.
@@ -1014,7 +1027,7 @@ def tool_figma_sync(file_key: str = "", requirement: str = "", mode: str = "api"
     `synced: false` (Figma'ga yuborilmagan).
     """
     if (mode or "").strip().lower() in {"local", "offline", "draft"}:
-        return tool_figma_local_spec(requirement, file_key)
+        return tool_figma_local_spec(requirement, file_key, agent_id=agent_id)
     try:
         import app_adapter
         result = app_adapter.get_figma_project_info(file_key, requirement)
@@ -1993,12 +2006,9 @@ def tool_security_scan(target: str = "", max_files: int = 2000, max_findings: in
         if env_root and os.path.isdir(env_root):
             root = os.path.abspath(env_root)
         else:
-            try:
-                import app_adapter
-
-                root = os.path.abspath(os.path.dirname(app_adapter.WORKSPACES_ROOT))
-            except ImportError:
-                root = os.path.abspath(os.getcwd())
+            # Ish papkasi vaqtinchalik bo'lishi mumkin (test izolyatsiyasi).
+            # Standart nishon har doim shu fayl joylashgan loyiha ildizi.
+            root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     if not os.path.isdir(root):
         return {"success": False, "tool": "security_scan",
                 "error": f"Papka topilmadi: {root}"}
@@ -2217,72 +2227,640 @@ def tool_slack_draft(channel: str, text: str, agent_id: str = "slack") -> dict:
     }
 
 
-def tool_figma_local_spec(requirement: str, file_key: str = "", agent_id: str = "designer") -> dict:
-    """Figma tokensiz lokal dizayn spec yaratadi (token/komponentlar/frames).
+def _figma_escape(value: object) -> str:
+    return (str(value or "").replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;").replace('"', "&quot;"))
 
-    Bu haqiqiy Figma fayli EMAS: `synced: false`. Foydalanuvchi keyin shu
-    spec'ni Figma'ga import qilishi yoki token bilan haqiqiy faylni
-    sinxronlashi mumkin.
+
+def _figma_rgba(value: str, opacity: float = 1.0) -> str:
+    color = (value or "#0F172A").strip()
+    if not color.startswith("#"):
+        color = "#0F172A"
+    return f"{color} opacity=\"{max(0.0, min(1.0, opacity)):.2f}\""
+
+
+def _figma_svg_element(el: dict, palette: dict) -> str:
+    """Bitta semantik elementni SVG shakliga aylantiradi."""
+    kind = str(el.get("type") or "rect")
+    x = float(el.get("x", 0))
+    y = float(el.get("y", 0))
+    w = max(1.0, float(el.get("width", 1)))
+    h = max(1.0, float(el.get("height", 1)))
+    fill = str(el.get("fill") or "#FFFFFF")
+    stroke = el.get("stroke") or el.get("border")
+    radius = float(el.get("radius", 0) or 0)
+    opacity = float(el.get("opacity", 1) or 1)
+    common = (f'fill="{_figma_escape(fill)}" opacity="{max(0.0, min(1.0, opacity)):.2f}"')
+    if stroke:
+        common += f' stroke="{_figma_escape(stroke)}" stroke-width="{el.get("stroke_width", 1)}"'
+    if kind == "text":
+        fs = float(el.get("font_size", 16) or 16)
+        weight = el.get("weight", 600)
+        color = str(el.get("color") or fill or palette.get("text") or "#0F172A")
+        align = str(el.get("align") or "start")
+        anchor = {"center": "middle", "right": "end"}.get(align, "start")
+        tx = x + (w / 2 if align == "center" else (w if align == "right" else 0))
+        lines = str(el.get("text") or "").splitlines() or [""]
+        spans = "".join(
+            f'<tspan x="{tx:.1f}" dy="{fs * 1.28 if i else 0:.1f}">{_figma_escape(line)}</tspan>'
+            for i, line in enumerate(lines)
+        )
+        return (f'<text x="{tx:.1f}" y="{y + fs:.1f}" font-family="Inter, Segoe UI, Arial, sans-serif" '
+                f'font-size="{fs:.1f}" font-weight="{weight}" fill="{_figma_escape(color)}" '
+                f'text-anchor="{anchor}">{spans}</text>')
+    if kind == "circle":
+        return (f'<ellipse cx="{x + w / 2:.1f}" cy="{y + h / 2:.1f}" rx="{w / 2:.1f}" ry="{h / 2:.1f}" '
+                f'{common}/>')
+    if kind == "line":
+        return (f'<line x1="{x:.1f}" y1="{y:.1f}" x2="{x + w:.1f}" y2="{y + h:.1f}" '
+                f'stroke="{_figma_escape(stroke or fill)}" stroke-width="{el.get("stroke_width", 2)}" '
+                f'opacity="{max(0.0, min(1.0, opacity)):.2f}"/>')
+    if kind == "chart":
+        left, top = x + 28, y + 42
+        cw, ch = w - 56, h - 82
+        points = el.get("points")
+        if not isinstance(points, list) or len(points) < 2:
+            points = [0.08, 0.32, 0.26, 0.50, 0.43, 0.64, 0.59, 0.72, 0.78, 0.70, 0.91, 0.86]
+        coords = [(left + cw * i / (len(points) - 1), top + ch * (1 - float(v))) for i, v in enumerate(points)]
+        poly = " ".join(f"{px:.1f},{py:.1f}" for px, py in coords)
+        area = f"{left:.1f},{top + ch:.1f} " + poly + f" {left + cw:.1f},{top + ch:.1f}"
+        grid = "".join(
+            f'<line x1="{left:.1f}" y1="{top + ch * i / 4:.1f}" x2="{left + cw:.1f}" '
+            f'y2="{top + ch * i / 4:.1f}" stroke="#E2E8F0" stroke-width="1"/>'
+            for i in range(5)
+        )
+        return (f'<g><rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" '
+                f'rx="{radius:.1f}" fill="{_figma_escape(fill)}" opacity="{max(0.0, min(1.0, opacity)):.2f}"/>'
+                f'{grid}<polygon points="{area}" fill="{_figma_escape(palette.get("secondary", "#38BDF8"))}" '
+                f'opacity="0.14"/><polyline points="{poly}" fill="none" '
+                f'stroke="{_figma_escape(palette.get("primary", "#0F172A"))}" stroke-width="3" '
+                f'stroke-linecap="round" stroke-linejoin="round"/>'
+                + "".join(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="3.5" fill="{_figma_escape(palette.get("primary", "#0F172A"))}"/>' for px, py in coords[::3])
+                + '</g>')
+    if kind in ("image", "avatar"):
+        return (f'<g><rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="{radius or w / 2:.1f}" '
+                f'fill="{_figma_escape(fill)}" opacity="{max(0.0, min(1.0, opacity)):.2f}"/>'
+                f'<circle cx="{x + w / 2:.1f}" cy="{y + h / 2:.1f}" r="{min(w, h) * 0.18:.1f}" '
+                f'fill="#FFFFFF" opacity="0.72"/></g>')
+    # frame, card, input, button, badge, nav, rect
+    text = el.get("text") or el.get("placeholder")
+    if kind in ("button", "badge") and text:
+        fs = float(el.get("font_size", 15) or 15)
+        return (f'<g><rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" '
+                f'rx="{radius or h / 2:.1f}" {common}/>'
+                f'<text x="{x + w / 2:.1f}" y="{y + h / 2 + fs * 0.35:.1f}" '
+                f'font-family="Inter, Segoe UI, Arial, sans-serif" font-size="{fs:.1f}" '
+                f'font-weight="700" fill="{_figma_escape(el.get("text_color") or "#FFFFFF")}" '
+                f'text-anchor="middle">{_figma_escape(text)}</text></g>')
+    if kind == "input":
+        return (f'<g><rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" '
+                f'rx="{radius or 8:.1f}" fill="{_figma_escape(fill)}" '
+                f'stroke="{_figma_escape(stroke or "#CBD5E1")}" stroke-width="1"/>'
+                f'<text x="{x + 16:.1f}" y="{y + h / 2 + 5:.1f}" font-family="Inter, Segoe UI, Arial, sans-serif" '
+                f'font-size="14" fill="#94A3B8">{_figma_escape(text or "")}</text></g>')
+    return (f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" '
+            f'rx="{radius:.1f}" {common}/>')
+
+
+def _figma_frame_svg(frame: dict, palette: dict) -> str:
+    width = int(frame.get("width") or 1440)
+    height = int(frame.get("height") or 900)
+    background = str(frame.get("background") or "#F8FAFC")
+    body = "".join(_figma_svg_element(el, palette) for el in (frame.get("elements") or []))
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+            f'viewBox="0 0 {width} {height}">'
+            f'<rect width="{width}" height="{height}" fill="{_figma_escape(background)}"/>'
+            f'{body}</svg>')
+
+
+def _figma_tokens(palette: dict) -> dict:
+    return {
+        "colors": palette,
+        "spacing": {"xs": 4, "sm": 8, "md": 16, "lg": 24, "xl": 32, "2xl": 48},
+        "radius": {"sm": 4, "md": 8, "lg": 16, "xl": 24, "pill": 999},
+        "typography": {
+            "display": {"size": 48, "weight": 700, "line_height": 1.08},
+            "h1": {"size": 32, "weight": 700, "line_height": 1.15},
+            "h2": {"size": 24, "weight": 600, "line_height": 1.2},
+            "body": {"size": 16, "weight": 400, "line_height": 1.5},
+            "caption": {"size": 12, "weight": 500, "line_height": 1.4},
+        },
+        "shadows": {"card": "0 18px 50px rgba(15,23,42,0.10)", "button": "0 8px 20px rgba(56,189,248,0.35)"},
+    }
+
+
+def _figma_login_frame(width: int, height: int, palette: dict, mobile: bool = False) -> dict:
+    p, s, bg, surface, ink = (palette["primary"], palette["secondary"],
+                              palette["background"], palette["surface"], palette["text"])
+    elements = []
+    if mobile:
+        elements += [
+            {"id": "brand", "type": "frame", "x": 0, "y": 0, "width": width, "height": 220,
+             "fill": p, "radius": 0},
+            {"id": "brand-orb", "type": "circle", "x": width - 90, "y": -30, "width": 170, "height": 170,
+             "fill": s, "opacity": 0.35},
+            {"id": "brand-name", "type": "text", "x": 26, "y": 32, "width": 220, "height": 24,
+             "text": "NEXUS DESIGN", "font_size": 13, "fill": "#FFFFFF", "weight": 700},
+            {"id": "brand-title", "type": "text", "x": 26, "y": 84, "width": width - 52, "height": 70,
+             "text": "Yangi avlod\ndizayn tizimi", "font_size": 28, "fill": "#FFFFFF", "weight": 700},
+            {"id": "brand-copy", "type": "text", "x": 26, "y": 164, "width": width - 52, "height": 40,
+             "text": "Tez, izchil va importga tayyor.", "font_size": 13, "fill": "#DBEAFE"},
+            {"id": "card", "type": "frame", "x": 18, "y": 246, "width": width - 36, "height": 470,
+             "fill": surface, "radius": 24},
+            {"id": "title", "type": "text", "x": 42, "y": 276, "width": width - 84, "height": 34,
+             "text": "Tizimga kirish", "font_size": 24, "fill": ink, "weight": 700},
+            {"id": "subtitle", "type": "text", "x": 42, "y": 316, "width": width - 84, "height": 20,
+             "text": "Hisobingizga davom eting", "font_size": 13, "fill": "#64748B"},
+            {"id": "email", "type": "input", "x": 42, "y": 360, "width": width - 84, "height": 48,
+             "placeholder": "Email manzil", "fill": "#F8FAFC", "border": "#E2E8F0", "radius": 10},
+            {"id": "password", "type": "input", "x": 42, "y": 424, "width": width - 84, "height": 48,
+             "placeholder": "Parol", "fill": "#F8FAFC", "border": "#E2E8F0", "radius": 10},
+            {"id": "submit", "type": "button", "x": 42, "y": 496, "width": width - 84, "height": 50,
+             "text": "Kirish", "fill": p, "radius": 10},
+            {"id": "divider", "type": "line", "x": 42, "y": 574, "width": width - 84, "height": 1,
+             "stroke": "#E2E8F0", "stroke_width": 1},
+            {"id": "google", "type": "button", "x": 42, "y": 594, "width": width - 84, "height": 44,
+             "text": "Google bilan", "fill": "#F1F5F9", "text_color": ink, "radius": 10},
+            {"id": "help", "type": "text", "x": 42, "y": 660, "width": width - 84, "height": 20,
+             "text": "Parolni tiklash", "font_size": 13, "fill": p, "align": "center"},
+        ]
+        return {"name": "Mobile / Login", "width": width, "height": height,
+                "background": bg, "elements": elements}
+    split = int(width * 0.46)
+    elements += [
+        {"id": "brand", "type": "frame", "x": 0, "y": 0, "width": split, "height": height,
+         "fill": p, "radius": 0},
+        {"id": "brand-orb-1", "type": "circle", "x": -120, "y": height - 260, "width": 420, "height": 420,
+         "fill": s, "opacity": 0.22},
+        {"id": "brand-orb-2", "type": "circle", "x": split - 160, "y": -80, "width": 260, "height": 260,
+         "fill": "#FFFFFF", "opacity": 0.10},
+        {"id": "brand-name", "type": "text", "x": 64, "y": 54, "width": 280, "height": 30,
+         "text": "NEXUS / DESIGN", "font_size": 15, "fill": "#FFFFFF", "weight": 700},
+        {"id": "brand-title", "type": "text", "x": 64, "y": 220, "width": split - 120, "height": 150,
+         "text": "Dizaynni\nbirga yarating.", "font_size": 44, "fill": "#FFFFFF", "weight": 700},
+        {"id": "brand-copy", "type": "text", "x": 64, "y": 392, "width": split - 140, "height": 70,
+         "text": "Komponentlar, tokenlar va tayyor ekranlar — bir tizimda.", "font_size": 17,
+         "fill": "#DBEAFE"},
+        {"id": "feature-1", "type": "badge", "x": 64, "y": 510, "width": 190, "height": 34,
+         "text": "◆  Avtomatik layout", "fill": "#FFFFFF", "text_color": p, "radius": 17, "opacity": 0.16},
+        {"id": "feature-2", "type": "badge", "x": 64, "y": 556, "width": 176, "height": 34,
+         "text": "▣  Design tokens", "fill": "#FFFFFF", "text_color": p, "radius": 17, "opacity": 0.16},
+        {"id": "card", "type": "frame", "x": split + (width - split - 440) // 2, "y": (height - 560) // 2,
+         "width": 440, "height": 560, "fill": surface, "radius": 28},
+    ]
+    cx = split + (width - split - 440) // 2
+    cy = (height - 560) // 2
+    elements += [
+        {"id": "title", "type": "text", "x": cx + 44, "y": cy + 48, "width": 352, "height": 38,
+         "text": "Tizimga kirish", "font_size": 28, "fill": ink, "weight": 700},
+        {"id": "subtitle", "type": "text", "x": cx + 44, "y": cy + 92, "width": 352, "height": 24,
+         "text": "Hisobingizga davom eting", "font_size": 14, "fill": "#64748B"},
+        {"id": "email-label", "type": "text", "x": cx + 44, "y": cy + 146, "width": 352, "height": 18,
+         "text": "EMAIL", "font_size": 11, "fill": "#64748B", "weight": 700},
+        {"id": "email", "type": "input", "x": cx + 44, "y": cy + 170, "width": 352, "height": 50,
+         "placeholder": "siz@kompaniya.uz", "fill": "#F8FAFC", "border": "#E2E8F0", "radius": 10},
+        {"id": "password-label", "type": "text", "x": cx + 44, "y": cy + 240, "width": 352, "height": 18,
+         "text": "PAROL", "font_size": 11, "fill": "#64748B", "weight": 700},
+        {"id": "password", "type": "input", "x": cx + 44, "y": cy + 264, "width": 352, "height": 50,
+         "placeholder": "••••••••", "fill": "#F8FAFC", "border": "#E2E8F0", "radius": 10},
+        {"id": "submit", "type": "button", "x": cx + 44, "y": cy + 342, "width": 352, "height": 52,
+         "text": "Kirish", "fill": p, "radius": 10},
+        {"id": "divider", "type": "line", "x": cx + 44, "y": cy + 420, "width": 352, "height": 1,
+         "stroke": "#E2E8F0", "stroke_width": 1},
+        {"id": "google", "type": "button", "x": cx + 44, "y": cy + 442, "width": 168, "height": 44,
+         "text": "Google", "fill": "#F1F5F9", "text_color": ink, "radius": 10},
+        {"id": "github", "type": "button", "x": cx + 228, "y": cy + 442, "width": 168, "height": 44,
+         "text": "GitHub", "fill": "#F1F5F9", "text_color": ink, "radius": 10},
+        {"id": "help", "type": "text", "x": cx + 44, "y": cy + 508, "width": 352, "height": 18,
+         "text": "Parolni tiklash yoki yangi hisob yaratish", "font_size": 12, "fill": "#64748B",
+         "align": "center"},
+    ]
+    return {"name": "Desktop / Login", "width": width, "height": height,
+            "background": bg, "elements": elements}
+
+
+def _figma_dashboard_frame(width: int, height: int, palette: dict, mobile: bool = False) -> dict:
+    p, s, surface, ink = palette["primary"], palette["secondary"], palette["surface"], palette["text"]
+    elements = []
+    if mobile:
+        elements += [
+            {"id": "bg", "type": "frame", "x": 0, "y": 0, "width": width, "height": height,
+             "fill": "#F1F5F9", "radius": 0},
+            {"id": "hero", "type": "frame", "x": 0, "y": 0, "width": width, "height": 228,
+             "fill": p, "radius": 0},
+            {"id": "hello", "type": "text", "x": 24, "y": 44, "width": 250, "height": 18,
+             "text": "Xayrli tong, Kapitan", "font_size": 13, "fill": "#DBEAFE"},
+            {"id": "title", "type": "text", "x": 24, "y": 76, "width": width - 48, "height": 36,
+             "text": "Bugungi natijalar", "font_size": 24, "fill": "#FFFFFF", "weight": 700},
+            {"id": "balance", "type": "text", "x": 24, "y": 126, "width": 260, "height": 54,
+             "text": "$24,860", "font_size": 38, "fill": "#FFFFFF", "weight": 700},
+            {"id": "trend", "type": "badge", "x": width - 118, "y": 132, "width": 86, "height": 30,
+             "text": "+12.4%", "fill": "#22C55E", "radius": 15},
+            {"id": "card-1", "type": "card", "x": 18, "y": 252, "width": width - 36, "height": 96,
+             "fill": surface, "radius": 18},
+            {"id": "card-1-label", "type": "text", "x": 36, "y": 270, "width": 180, "height": 18,
+             "text": "Oylik daromad", "font_size": 12, "fill": "#64748B"},
+            {"id": "card-1-value", "type": "text", "x": 36, "y": 294, "width": 180, "height": 30,
+             "text": "$8,420", "font_size": 24, "fill": ink, "weight": 700},
+            {"id": "card-2", "type": "card", "x": 18, "y": 360, "width": width - 36, "height": 96,
+             "fill": surface, "radius": 18},
+            {"id": "card-2-label", "type": "text", "x": 36, "y": 378, "width": 180, "height": 18,
+             "text": "Yangi mijozlar", "font_size": 12, "fill": "#64748B"},
+            {"id": "card-2-value", "type": "text", "x": 36, "y": 402, "width": 180, "height": 30,
+             "text": "1,284", "font_size": 24, "fill": ink, "weight": 700},
+            {"id": "chart", "type": "chart", "x": 18, "y": 474, "width": width - 36, "height": 230,
+             "fill": surface, "radius": 18},
+            {"id": "chart-title", "type": "text", "x": 36, "y": 492, "width": 180, "height": 18,
+             "text": "Haftalik o'sish", "font_size": 13, "fill": ink, "weight": 700},
+            {"id": "nav", "type": "frame", "x": 12, "y": height - 76, "width": width - 24, "height": 58,
+             "fill": p, "radius": 22},
+            {"id": "nav-home", "type": "text", "x": 0, "y": height - 56, "width": width / 4, "height": 20,
+             "text": "⌂", "font_size": 22, "fill": "#FFFFFF", "align": "center"},
+            {"id": "nav-chart", "type": "text", "x": width / 4, "y": height - 56, "width": width / 4,
+             "height": 20, "text": "◫", "font_size": 22, "fill": "#93C5FD", "align": "center"},
+            {"id": "nav-user", "type": "text", "x": width / 2, "y": height - 56, "width": width / 4,
+             "height": 20, "text": "◉", "font_size": 22, "fill": "#93C5FD", "align": "center"},
+        ]
+        return {"name": "Mobile / Dashboard", "width": width, "height": height,
+                "background": "#F1F5F9", "elements": elements}
+    elements += [
+        {"id": "bg", "type": "frame", "x": 0, "y": 0, "width": width, "height": height,
+         "fill": "#F1F5F9", "radius": 0},
+        {"id": "sidebar", "type": "frame", "x": 0, "y": 0, "width": 248, "height": height,
+         "fill": p, "radius": 0},
+        {"id": "logo", "type": "text", "x": 28, "y": 34, "width": 190, "height": 28,
+         "text": "NEXUS / OS", "font_size": 16, "fill": "#FFFFFF", "weight": 700},
+        {"id": "nav-title", "type": "text", "x": 30, "y": 104, "width": 160, "height": 18,
+         "text": "ASOSIY", "font_size": 10, "fill": "#93C5FD", "weight": 700},
+        {"id": "nav-1", "type": "badge", "x": 24, "y": 132, "width": 200, "height": 42,
+         "text": "  ▦   Boshqaruv", "fill": "#FFFFFF", "text_color": p, "radius": 10, "opacity": 0.16},
+        {"id": "nav-2", "type": "text", "x": 36, "y": 190, "width": 180, "height": 20,
+         "text": "◫   Analitika", "font_size": 14, "fill": "#BFDBFE"},
+        {"id": "nav-3", "type": "text", "x": 36, "y": 232, "width": 180, "height": 20,
+         "text": "◉   Mijozlar", "font_size": 14, "fill": "#BFDBFE"},
+        {"id": "nav-4", "type": "text", "x": 36, "y": 274, "width": 180, "height": 20,
+         "text": "▣   Hisobotlar", "font_size": 14, "fill": "#BFDBFE"},
+        {"id": "nav-5", "type": "text", "x": 36, "y": 316, "width": 180, "height": 20,
+         "text": "⚙   Sozlamalar", "font_size": 14, "fill": "#BFDBFE"},
+        {"id": "user-card", "type": "frame", "x": 20, "y": height - 96, "width": 208, "height": 64,
+         "fill": "#FFFFFF", "radius": 12, "opacity": 0.12},
+        {"id": "avatar", "type": "avatar", "x": 34, "y": height - 82, "width": 36, "height": 36,
+         "fill": s},
+        {"id": "user-name", "type": "text", "x": 80, "y": height - 78, "width": 130, "height": 18,
+         "text": "Kapitan", "font_size": 13, "fill": "#FFFFFF", "weight": 700},
+        {"id": "user-role", "type": "text", "x": 80, "y": height - 58, "width": 130, "height": 16,
+         "text": "Administrator", "font_size": 10, "fill": "#93C5FD"},
+        {"id": "header", "type": "frame", "x": 248, "y": 0, "width": width - 248, "height": 80,
+         "fill": surface, "radius": 0},
+        {"id": "header-title", "type": "text", "x": 288, "y": 26, "width": 400, "height": 30,
+         "text": "Boshqaruv paneli", "font_size": 22, "fill": ink, "weight": 700},
+        {"id": "search", "type": "input", "x": width - 480, "y": 20, "width": 260, "height": 40,
+         "placeholder": "Qidirish...", "fill": "#F8FAFC", "border": "#E2E8F0", "radius": 10},
+        {"id": "notify", "type": "circle", "x": width - 188, "y": 20, "width": 40, "height": 40,
+         "fill": "#F1F5F9"},
+        {"id": "header-user", "type": "avatar", "x": width - 132, "y": 18, "width": 44, "height": 44,
+         "fill": s},
+        {"id": "stat-1", "type": "card", "x": 288, "y": 112, "width": 300, "height": 138,
+         "fill": surface, "radius": 18},
+        {"id": "stat-1-label", "type": "text", "x": 312, "y": 132, "width": 220, "height": 18,
+         "text": "UMUMIY DAROMAD", "font_size": 10, "fill": "#64748B", "weight": 700},
+        {"id": "stat-1-value", "type": "text", "x": 312, "y": 158, "width": 220, "height": 40,
+         "text": "$84,240", "font_size": 30, "fill": ink, "weight": 700},
+        {"id": "stat-1-trend", "type": "badge", "x": 312, "y": 204, "width": 76, "height": 26,
+         "text": "+18.2%", "fill": "#DCFCE7", "text_color": "#15803D", "radius": 13},
+        {"id": "stat-2", "type": "card", "x": 604, "y": 112, "width": 300, "height": 138,
+         "fill": surface, "radius": 18},
+        {"id": "stat-2-label", "type": "text", "x": 628, "y": 132, "width": 220, "height": 18,
+         "text": "FAOL MIJOZLAR", "font_size": 10, "fill": "#64748B", "weight": 700},
+        {"id": "stat-2-value", "type": "text", "x": 628, "y": 158, "width": 220, "height": 40,
+         "text": "12,842", "font_size": 30, "fill": ink, "weight": 700},
+        {"id": "stat-2-trend", "type": "badge", "x": 628, "y": 204, "width": 76, "height": 26,
+         "text": "+6.8%", "fill": "#DCFCE7", "text_color": "#15803D", "radius": 13},
+        {"id": "stat-3", "type": "card", "x": 920, "y": 112, "width": 300, "height": 138,
+         "fill": surface, "radius": 18},
+        {"id": "stat-3-label", "type": "text", "x": 944, "y": 132, "width": 220, "height": 18,
+         "text": "KONVERSIYA", "font_size": 10, "fill": "#64748B", "weight": 700},
+        {"id": "stat-3-value", "type": "text", "x": 944, "y": 158, "width": 220, "height": 40,
+         "text": "4.92%", "font_size": 30, "fill": ink, "weight": 700},
+        {"id": "stat-3-trend", "type": "badge", "x": 944, "y": 204, "width": 76, "height": 26,
+         "text": "+2.1%", "fill": "#DCFCE7", "text_color": "#15803D", "radius": 13},
+        {"id": "chart", "type": "chart", "x": 288, "y": 278, "width": 632, "height": 330,
+         "fill": surface, "radius": 18},
+        {"id": "chart-title", "type": "text", "x": 312, "y": 298, "width": 300, "height": 22,
+         "text": "Daromad dinamikasi", "font_size": 15, "fill": ink, "weight": 700},
+        {"id": "chart-legend", "type": "text", "x": 760, "y": 300, "width": 130, "height": 18,
+         "text": "● 2026", "font_size": 11, "fill": "#64748B", "align": "right"},
+        {"id": "table", "type": "card", "x": 944, "y": 278, "width": 276, "height": 330,
+         "fill": surface, "radius": 18},
+        {"id": "table-title", "type": "text", "x": 968, "y": 298, "width": 220, "height": 22,
+         "text": "So'nggi harakatlar", "font_size": 15, "fill": ink, "weight": 700},
+        {"id": "row-1", "type": "line", "x": 968, "y": 338, "width": 228, "height": 1,
+         "stroke": "#E2E8F0", "stroke_width": 1},
+        {"id": "row-1-name", "type": "text", "x": 968, "y": 354, "width": 160, "height": 18,
+         "text": "Yangi buyurtma", "font_size": 12, "fill": ink, "weight": 600},
+        {"id": "row-1-value", "type": "text", "x": 968, "y": 376, "width": 160, "height": 16,
+         "text": "+$1,240", "font_size": 11, "fill": "#15803D"},
+        {"id": "row-2", "type": "line", "x": 968, "y": 404, "width": 228, "height": 1,
+         "stroke": "#E2E8F0", "stroke_width": 1},
+        {"id": "row-2-name", "type": "text", "x": 968, "y": 420, "width": 160, "height": 18,
+         "text": "Yangi mijoz", "font_size": 12, "fill": ink, "weight": 600},
+        {"id": "row-2-value", "type": "text", "x": 968, "y": 442, "width": 160, "height": 16,
+         "text": "+48 ta", "font_size": 11, "fill": "#15803D"},
+        {"id": "row-3", "type": "line", "x": 968, "y": 470, "width": 228, "height": 1,
+         "stroke": "#E2E8F0", "stroke_width": 1},
+        {"id": "row-3-name", "type": "text", "x": 968, "y": 486, "width": 160, "height": 18,
+         "text": "To'lov qabul qilindi", "font_size": 12, "fill": ink, "weight": 600},
+        {"id": "row-3-value", "type": "text", "x": 968, "y": 508, "width": 160, "height": 16,
+         "text": "+$560", "font_size": 11, "fill": "#15803D"},
+    ]
+    return {"name": "Desktop / Analytics", "width": width, "height": height,
+            "background": "#F1F5F9", "elements": elements}
+
+
+def _figma_landing_frame(width: int, height: int, palette: dict, mobile: bool = False) -> dict:
+    p, s, surface, ink = palette["primary"], palette["secondary"], palette["surface"], palette["text"]
+    elements = []
+    if mobile:
+        elements += [
+            {"id": "hero", "type": "frame", "x": 0, "y": 0, "width": width, "height": 520,
+             "fill": p, "radius": 0},
+            {"id": "orb", "type": "circle", "x": width - 160, "y": -80, "width": 280, "height": 280,
+             "fill": s, "opacity": 0.30},
+            {"id": "brand", "type": "text", "x": 24, "y": 28, "width": 240, "height": 24,
+             "text": "NEXUS", "font_size": 14, "fill": "#FFFFFF", "weight": 700},
+            {"id": "menu", "type": "text", "x": width - 68, "y": 28, "width": 44, "height": 20,
+             "text": "☰", "font_size": 20, "fill": "#FFFFFF", "align": "right"},
+            {"id": "title", "type": "text", "x": 24, "y": 104, "width": width - 48, "height": 110,
+             "text": "Ishingizni\ntezlashtiring.", "font_size": 38, "fill": "#FFFFFF", "weight": 700},
+            {"id": "copy", "type": "text", "x": 24, "y": 232, "width": width - 48, "height": 56,
+             "text": "Bir platformada g'oya, dizayn va natija.", "font_size": 14, "fill": "#DBEAFE"},
+            {"id": "cta", "type": "button", "x": 24, "y": 310, "width": width - 48, "height": 48,
+             "text": "Bepul boshlash", "fill": s, "text_color": "#082F49", "radius": 10},
+            {"id": "preview", "type": "card", "x": 24, "y": 390, "width": width - 48, "height": 180,
+             "fill": surface, "radius": 18},
+            {"id": "preview-title", "type": "text", "x": 42, "y": 410, "width": 160, "height": 18,
+             "text": "Bugungi natija", "font_size": 12, "fill": "#64748B"},
+            {"id": "preview-value", "type": "text", "x": 42, "y": 436, "width": 160, "height": 34,
+             "text": "$12,480", "font_size": 26, "fill": ink, "weight": 700},
+            {"id": "preview-chart", "type": "chart", "x": 42, "y": 480, "width": width - 84, "height": 70,
+             "fill": "#F8FAFC", "radius": 10},
+            {"id": "feature-1", "type": "card", "x": 18, "y": 548, "width": width - 36, "height": 96,
+             "fill": surface, "radius": 16},
+            {"id": "feature-1-title", "type": "text", "x": 38, "y": 566, "width": 200, "height": 18,
+             "text": "Tezkor ish oqimi", "font_size": 14, "fill": ink, "weight": 700},
+            {"id": "feature-1-copy", "type": "text", "x": 38, "y": 590, "width": width - 76, "height": 34,
+             "text": "Vazifani bir necha daqiqada yakunlang.", "font_size": 11, "fill": "#64748B"},
+            {"id": "feature-2", "type": "card", "x": 18, "y": 656, "width": width - 36, "height": 96,
+             "fill": surface, "radius": 16},
+            {"id": "feature-2-title", "type": "text", "x": 38, "y": 674, "width": 200, "height": 18,
+             "text": "Bir tizim", "font_size": 14, "fill": ink, "weight": 700},
+            {"id": "feature-2-copy", "type": "text", "x": 38, "y": 698, "width": width - 76, "height": 34,
+             "text": "Dizayn, kod va natija bir joyda.", "font_size": 11, "fill": "#64748B"},
+        ]
+        return {"name": "Mobile / Landing", "width": width, "height": height,
+                "background": "#F8FAFC", "elements": elements}
+    elements += [
+        {"id": "hero", "type": "frame", "x": 0, "y": 0, "width": width, "height": 620,
+         "fill": p, "radius": 0},
+        {"id": "orb-1", "type": "circle", "x": width - 420, "y": -180, "width": 620, "height": 620,
+         "fill": s, "opacity": 0.22},
+        {"id": "orb-2", "type": "circle", "x": -180, "y": 360, "width": 460, "height": 460,
+         "fill": "#FFFFFF", "opacity": 0.06},
+        {"id": "brand", "type": "text", "x": 72, "y": 36, "width": 220, "height": 28,
+         "text": "NEXUS", "font_size": 17, "fill": "#FFFFFF", "weight": 700},
+        {"id": "nav-product", "type": "text", "x": 420, "y": 40, "width": 100, "height": 20,
+         "text": "Mahsulot", "font_size": 13, "fill": "#BFDBFE"},
+        {"id": "nav-solutions", "type": "text", "x": 540, "y": 40, "width": 100, "height": 20,
+         "text": "Yechimlar", "font_size": 13, "fill": "#BFDBFE"},
+        {"id": "nav-pricing", "type": "text", "x": 660, "y": 40, "width": 100, "height": 20,
+         "text": "Narxlar", "font_size": 13, "fill": "#BFDBFE"},
+        {"id": "nav-cta", "type": "button", "x": width - 196, "y": 28, "width": 128, "height": 40,
+         "text": "Boshlash", "fill": s, "text_color": "#082F49", "radius": 8},
+        {"id": "title", "type": "text", "x": 72, "y": 156, "width": 620, "height": 180,
+         "text": "G'oyadan natijagacha\nbir platformada.", "font_size": 56, "fill": "#FFFFFF", "weight": 700},
+        {"id": "copy", "type": "text", "x": 76, "y": 356, "width": 540, "height": 64,
+         "text": "Dizayn, avtomatlashtirish va jamoa ishini birlashtirgan\nstudio — tezroq natija uchun.", "font_size": 17,
+         "fill": "#DBEAFE"},
+        {"id": "cta-primary", "type": "button", "x": 76, "y": 452, "width": 188, "height": 54,
+         "text": "Bepul boshlash", "fill": s, "text_color": "#082F49", "radius": 10},
+        {"id": "cta-secondary", "type": "button", "x": 280, "y": 452, "width": 164, "height": 54,
+         "text": "Demo ko'rish", "fill": "#FFFFFF", "text_color": p, "radius": 10, "opacity": 0.12},
+        {"id": "proof", "type": "text", "x": 76, "y": 540, "width": 520, "height": 20,
+         "text": "500+ jamoa ishonadi  ·  4.9/5 reyting", "font_size": 12, "fill": "#93C5FD"},
+        {"id": "hero-card", "type": "card", "x": 828, "y": 116, "width": 540, "height": 408,
+         "fill": surface, "radius": 24},
+        {"id": "hero-card-title", "type": "text", "x": 858, "y": 144, "width": 260, "height": 22,
+         "text": "Studio / Umumiy ko'rinish", "font_size": 14, "fill": ink, "weight": 700},
+        {"id": "hero-card-badge", "type": "badge", "x": 1208, "y": 142, "width": 130, "height": 28,
+         "text": "LIVE", "fill": "#DCFCE7", "text_color": "#15803D", "radius": 14},
+        {"id": "hero-stat-1", "type": "text", "x": 858, "y": 190, "width": 160, "height": 18,
+         "text": "Daromad", "font_size": 11, "fill": "#64748B"},
+        {"id": "hero-stat-1-value", "type": "text", "x": 858, "y": 214, "width": 200, "height": 34,
+         "text": "$84,240", "font_size": 26, "fill": ink, "weight": 700},
+        {"id": "hero-chart", "type": "chart", "x": 858, "y": 266, "width": 480, "height": 180,
+         "fill": "#F8FAFC", "radius": 12},
+        {"id": "hero-row-1", "type": "text", "x": 858, "y": 466, "width": 240, "height": 18,
+         "text": "●  Faol vazifalar        24", "font_size": 12, "fill": "#475569"},
+        {"id": "hero-row-2", "type": "text", "x": 1128, "y": 466, "width": 210, "height": 18,
+         "text": "●  Yakunlangan        128", "font_size": 12, "fill": "#475569"},
+        {"id": "logos", "type": "text", "x": 72, "y": 668, "width": width - 144, "height": 22,
+         "text": "ACME      NORTHSTAR      VERTEX      LUMEN      ORBIT", "font_size": 12,
+         "fill": "#64748B"},
+        {"id": "section-title", "type": "text", "x": 72, "y": 724, "width": 600, "height": 36,
+         "text": "Nega Nexus?", "font_size": 28, "fill": ink, "weight": 700},
+        {"id": "feature-1", "type": "card", "x": 72, "y": 782, "width": 380, "height": 150,
+         "fill": surface, "radius": 18},
+        {"id": "feature-1-icon", "type": "circle", "x": 96, "y": 806, "width": 42, "height": 42,
+         "fill": "#E0F2FE"},
+        {"id": "feature-1-title", "type": "text", "x": 96, "y": 858, "width": 300, "height": 22,
+         "text": "Tezkor ish oqimi", "font_size": 15, "fill": ink, "weight": 700},
+        {"id": "feature-1-copy", "type": "text", "x": 96, "y": 884, "width": 320, "height": 32,
+         "text": "G'oyadan natijagacha bir necha daqiqa.", "font_size": 11, "fill": "#64748B"},
+        {"id": "feature-2", "type": "card", "x": 476, "y": 782, "width": 380, "height": 150,
+         "fill": surface, "radius": 18},
+        {"id": "feature-2-icon", "type": "circle", "x": 500, "y": 806, "width": 42, "height": 42,
+         "fill": "#DCFCE7"},
+        {"id": "feature-2-title", "type": "text", "x": 500, "y": 858, "width": 300, "height": 22,
+         "text": "Bir tizim", "font_size": 15, "fill": ink, "weight": 700},
+        {"id": "feature-2-copy", "type": "text", "x": 500, "y": 884, "width": 320, "height": 32,
+         "text": "Dizayn, kod va natija bir joyda.", "font_size": 11, "fill": "#64748B"},
+    ]
+    return {"name": "Desktop / Landing", "width": width, "height": height,
+            "background": "#F8FAFC", "elements": elements}
+
+
+def _figma_render_preview(html_path: str, png_path: str) -> bool:
+    """HTML preview'ni haqiqiy PNG'ga aylantiradi (token talab qilmaydi).
+
+    Playwright'ning sync API'si backendning asyncio oqimida ishlamaydi
+    ("Sync API inside asyncio loop"). Shuning uchun render alohida oqimda
+    bajariladi — CLI va server ikkalasi ham ishlaydi.
+    """
+    import concurrent.futures
+
+    def _render() -> bool:
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True, args=["--no-sandbox"])
+            page = browser.new_page(viewport={"width": 1600, "height": 1000}, device_scale_factor=1)
+            page.goto(pathlib.Path(html_path).as_uri(), wait_until="load", timeout=20000)
+            page.wait_for_timeout(300)
+            page.screenshot(path=png_path, full_page=True)
+            browser.close()
+        return os.path.isfile(png_path) and os.path.getsize(png_path) > 5000
+
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            return bool(pool.submit(_render).result(timeout=60))
+    except Exception as exc:
+        LOGGER.warning("Figma preview render xatosi: %s: %s", type(exc).__name__, exc)
+        return False
+
+
+def _figma_render_html(frames: list, palette: dict, title: str) -> str:
+    cards = []
+    for frame in frames:
+        svg = _figma_frame_svg(frame, palette)
+        cards.append(
+            f'<section class="frame"><div class="label">{_figma_escape(frame.get("name"))} '
+            f'· {frame.get("width")}×{frame.get("height")}</div>'
+            f'<div class="canvas">{svg}</div></section>'
+        )
+    colors = "".join(
+        f'<span class="swatch" style="background:{_figma_escape(c)}"><i>{_figma_escape(k)}</i></span>'
+        for k, c in palette.items()
+    )
+    return f"""<!doctype html>
+<html lang="uz"><head><meta charset="utf-8"><title>{_figma_escape(title)}</title>
+<style>
+  * {{ box-sizing: border-box; }}
+  body {{ margin:0; background:#0B1220; color:#E2E8F0;
+         font-family: Inter, "Segoe UI", Arial, sans-serif; }}
+  header {{ padding:28px 36px 18px; display:flex; align-items:end; justify-content:space-between; }}
+  h1 {{ margin:0; font-size:26px; letter-spacing:-0.02em; }}
+  header p {{ margin:6px 0 0; color:#94A3B8; font-size:13px; }}
+  .tokens {{ display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end; max-width:640px; }}
+  .swatch {{ width:88px; height:42px; border-radius:8px; display:flex; align-items:end;
+             padding:6px; font-size:9px; color:#0F172A; box-shadow:0 0 0 1px #ffffff22 inset; }}
+  .swatch i {{ font-style:normal; opacity:.75; }}
+  main {{ padding:14px 36px 42px; display:flex; gap:34px; align-items:flex-start; flex-wrap:wrap; }}
+  .frame {{ display:flex; flex-direction:column; gap:10px; }}
+  .label {{ font-size:11px; color:#94A3B8; letter-spacing:.08em; text-transform:uppercase; }}
+  .canvas {{ background:#fff; border-radius:18px; overflow:hidden;
+             box-shadow:0 24px 70px #00000066, 0 0 0 1px #ffffff18; }}
+  .canvas svg {{ display:block; width:100%; height:auto; }}
+  footer {{ padding:0 36px 34px; color:#64748B; font-size:11px; }}
+</style></head><body>
+<header><div><h1>{_figma_escape(title)}</h1>
+<p>Tokenless local design · SVG importga tayyor · Figma cloud'ga yuborilmagan</p></div>
+<div class="tokens">{colors}</div></header>
+<main>{''.join(cards)}</main>
+<footer>Har bir frame alohida SVG sifatida saqlangan. Figma'da File → Import yoki drag &amp; drop orqali oching.</footer>
+</body></html>"""
+
+
+def tool_figma_local_spec(requirement: str, file_key: str = "", agent_id: str = "designer") -> dict:
+    """Tokenless Figma-import dizayn to'plamini yaratadi.
+
+    REST token yoki Figma desktop kerak emas. Natija: ko'p ekranli SVG
+    fayllar, importga tayyor JSON spec, HTML va PNG preview. `synced: false`
+    — bu Figma cloud'ga yozilgan degani emas, lekin Figma'ga qo'lda import
+    qilish mumkin.
     """
     text = (requirement or "").strip()
     if not text:
         return {"success": False, "tool": "figma_local_spec", "error": "Talab matni bo'sh"}
     try:
         import app_adapter
-        spec = app_adapter.parse_visual_spec(text)
+        parsed = app_adapter.parse_visual_spec(text)
     except Exception:
-        spec = {"colors": ["#101828", "#38bdf8"], "shapes": ["rect"], "count": 1, "background": "#ffffff"}
-    colors = [c if isinstance(c, str) and c.startswith("#") else "#101828" for c in (spec.get("colors") or [])]
+        parsed = {"colors": ["#101828", "#38BDF8"], "background": "#F8FAFC"}
+    colors = [c for c in (parsed.get("colors") or []) if isinstance(c, str) and c.startswith("#")]
     if not colors:
-        colors = ["#101828", "#38bdf8"]
+        colors = ["#2563EB"]
+    elif len(colors) == 1:
+        # Bitta rang ("yashil aksent") yo'qolmasin: ikkinchi rang faqat
+        # kontrast uchun qo'shiladi, asosiy rang saqlanadi.
+        colors.append("#D4AF37" if colors[0] != "#D4AF37" else "#2563EB")
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
     size_match = re.search(r"(\d{3,4})\s*[x×]\s*(\d{3,4})", text)
     width, height = (int(size_match.group(1)), int(size_match.group(2))) if size_match else (1440, 900)
-    palette = {f"color{i + 1}": value for i, value in enumerate(colors[:6])}
-    elements = []
-    for index, shape in enumerate(spec.get("shapes") or ["rect"]):
-        elements.append({
-            "id": f"element-{index + 1}",
-            "type": shape,
-            "x": 80 + index * 160,
-            "y": 120,
-            "width": 240,
-            "height": 160,
-            "fill": colors[index % len(colors)],
-        })
+    width, height = max(320, min(2560, width)), max(480, min(1600, height))
+    palette = {
+        "primary": colors[0],
+        "secondary": colors[1],
+        "background": parsed.get("background") or "#F8FAFC",
+        "surface": "#FFFFFF",
+        "text": "#0F172A",
+    }
+    lowered = text.lower()
+    if any(key in lowered for key in ("login", "kirish", "auth", "sign in")):
+        frames = [_figma_login_frame(width, height, palette)]
+        if width > 700:
+            frames.append(_figma_login_frame(390, 844, palette, mobile=True))
+    elif any(key in lowered for key in ("dashboard", "panel", "statistika", "analitika", "admin")):
+        frames = [_figma_dashboard_frame(width, height, palette)]
+        if width > 700:
+            frames.append(_figma_dashboard_frame(390, 844, palette, mobile=True))
+    elif any(key in lowered for key in ("mobil", "mobile", "ios", "android", "telefon")):
+        frames = [_figma_landing_frame(390, 844, palette, mobile=True),
+                  _figma_dashboard_frame(390, 844, palette, mobile=True)]
+    elif any(key in lowered for key in ("do'kon", "dokon", "shop", "ecommerce", "mahsulot", "catalog")):
+        frames = [_figma_landing_frame(width, height, palette)]
+        frames[0]["name"] = "Desktop / Storefront"
+        frames.append(_figma_landing_frame(390, 844, palette, mobile=True))
+        frames[-1]["name"] = "Mobile / Storefront"
+    else:
+        frames = [_figma_landing_frame(width, height, palette)]
+        if width > 700:
+            frames.append(_figma_landing_frame(390, 844, palette, mobile=True))
+
+    safe_title = re.sub(r"[^A-Za-z0-9_-]+", "_", text.splitlines()[0][:48]).strip("_") or "design"
+    out_dir = _agent_out_dir(agent_id)
+    os.makedirs(out_dir, exist_ok=True)
+    spec_path = os.path.join(out_dir, f"figma_spec_{digest}.json")
+    html_path = os.path.join(out_dir, f"figma_preview_{digest}.html")
+    preview_path = os.path.join(out_dir, f"figma_preview_{digest}.png")
+    svg_paths = []
+    for index, frame in enumerate(frames):
+        svg_path = os.path.join(out_dir, f"figma_{digest}_{index + 1}_{safe_title}.svg")
+        with open(svg_path, "w", encoding="utf-8") as handle:
+            handle.write(_figma_frame_svg(frame, palette))
+        svg_paths.append(os.path.abspath(svg_path))
     payload = {
         "name": text.splitlines()[0][:60],
         "synced": False,
         "mode": "local_spec",
+        "design": "local_svg",
         "file_key": (file_key or "").strip() or None,
-        "frames": [{
-            "name": "Desktop / Main",
-            "width": width,
-            "height": height,
-            "background": spec.get("background") or "#ffffff",
-            "elements": elements,
-        }],
-        "tokens": {
-            "colors": palette,
-            "spacing": {"xs": 4, "sm": 8, "md": 16, "lg": 24, "xl": 32},
-            "radius": {"sm": 4, "md": 8, "lg": 16, "pill": 999},
-            "typography": {"h1": 32, "h2": 24, "body": 16, "caption": 12},
-        },
-        "note": "Lokal spec — Figma'ga yuborilmagan (FIGMA_TOKEN yo'q).",
+        "frames": frames,
+        "tokens": _figma_tokens(palette),
+        "assets": {"spec": os.path.abspath(spec_path), "html": os.path.abspath(html_path),
+                   "preview": os.path.abspath(preview_path), "svg": svg_paths},
+        "note": "Lokal SVG/JSON dizayn — Figma cloud'ga yuborilmagan; Figma'ga import qilish mumkin.",
         "seed": digest,
     }
-    path = _local_artifact_path(agent_id, "figma_spec", "json", text)
-    with open(path, "w", encoding="utf-8") as handle:
+    with open(spec_path, "w", encoding="utf-8") as handle:
         json.dump(payload, handle, ensure_ascii=False, indent=2)
+    with open(html_path, "w", encoding="utf-8") as handle:
+        handle.write(_figma_render_html(frames, palette, text.splitlines()[0][:80]))
+    preview_ok = _figma_render_preview(html_path, preview_path)
     return {
         "success": True,
         "tool": "figma_local_spec",
         "mode": "local_spec",
+        "design": "local_svg",
         "synced": False,
-        "spec_path": os.path.abspath(path),
-        "frames": len(payload["frames"]),
-        "tokens": len(palette) + 3,
-        "bytes": os.path.getsize(path),
+        "spec_path": os.path.abspath(spec_path),
+        "svg_paths": svg_paths,
+        "html_path": os.path.abspath(html_path),
+        "preview_path": os.path.abspath(preview_path) if preview_ok else None,
+        "preview_ok": bool(preview_ok),
+        "frames": len(frames),
+        "elements": sum(len(f.get("elements") or []) for f in frames),
+        "tokens": len(palette) + 4,
+        "bytes": os.path.getsize(spec_path),
         "note": payload["note"],
     }
 

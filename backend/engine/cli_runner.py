@@ -19,6 +19,7 @@ import workspace_manager
 import user_memory
 import security_guard
 import agent_env
+import evidence_gate
 
 try:  # Umumiy agent kontrakti (universallik + halollik) — bitta manbadan.
     from agent_contract import build_agent_contract
@@ -1103,6 +1104,12 @@ async def run_real_agent_loop(
             workspace_manager.archive_generated_artifacts(subagent, task_id)
         except Exception as exc:
             LOGGER.error("Sculptor workspace arxivlanmadi: %s: %s", type(exc).__name__, exc)
+    try:
+        evidence_gate.mark_task_start(
+            task_id, workspace_manager.get_agent_workspace(subagent)
+        )
+    except (OSError, ValueError) as exc:
+        LOGGER.warning("Dalil boshlanish belgisi yozilmadi: %s", exc)
     cfg = load_engine_config()
     chosen_engine = engine_key or cfg.get("active_engine", "claude_code")
     engine_meta = cfg.get("engines", {}).get(chosen_engine, {})
@@ -1219,12 +1226,20 @@ async def run_real_agent_loop(
         verdict_word, verdict_detail = "FAIL", "Agent VERDICT qatorini qaytarmadi (javob to'liq bo'lmagan)."
 
     if verdict_word == "PASS":
-        evidence = f"PASS: {verdict_detail.strip()[:300]}" if verdict_detail.strip() else "PASS: agent vazifani bajardi."
-        await notify("checker", "PASS", out=evidence, evidence=evidence, dur=0.0)
-        database.update_task_step(task_id, "completed", "PASS", evidence=evidence, step_durations=step_durations, total_duration=round(time.time() - start, 2))
+        # Agentning "PASS" so'zi hukm emas: dalillar `out_text` ichida
+        # baholanadi. `verdict_detail` ni claim sifatida berish darvozani
+        # noto'g'ri FAIL qilardi (u "PASS" so'zi bilan boshlanmaydi).
+        gate = evidence_gate.finalize_task(
+            task_id, "PASS", out_text, task_goal,
+            workspace_manager.get_agent_workspace(subagent),
+        )
+        final_status = gate["status"]
+        evidence = gate["evidence"]
+        await notify("checker", final_status, out=evidence, evidence=evidence, dur=0.0)
+        database.update_task_step(task_id, "completed", final_status, evidence=evidence, step_durations=step_durations, total_duration=round(time.time() - start, 2))
         if ws_broadcast:
-            await ws_broadcast({"type": "task_completed", "task_id": task_id, "status": "PASS", "evidence": evidence, "step_durations": step_durations, "total_duration": round(time.time() - start, 2)})
-        return {"status": "PASS", "evidence": evidence, "usage": result.get("usage")}
+            await ws_broadcast({"type": "task_completed", "task_id": task_id, "status": final_status, "evidence": evidence, "step_durations": step_durations, "total_duration": round(time.time() - start, 2)})
+        return {"status": final_status, "evidence": evidence, "usage": result.get("usage")}
 
     # FAIL — agentning o'z sababiga ishonch, lekin bo'sh bo'lsa umumiy sabab.
     fail_reason = verdict_detail.strip()[:300] or "Agent o'zi FAIL deb qaror qildi."
@@ -1252,6 +1267,12 @@ async def run_agent_loop(
     """
     start_total_time = time.time()
     step_durations: Dict[str, float] = {}
+    try:
+        evidence_gate.mark_task_start(
+            task_id, workspace_manager.get_agent_workspace(subagent)
+        )
+    except (OSError, ValueError) as exc:
+        LOGGER.warning("Dalil boshlanish belgisi yozilmadi: %s", exc)
 
     # Rol-agentlar (inst_* emas) endi HAQIQIY agent siklida ishlaydi: agy o'zi
     # reja qiladi, tool'ni o'zi bajaradi, o'zi tekshiradi. Shablon doer/checker
@@ -1597,18 +1618,36 @@ async def run_agent_loop(
                     else:
                         doer_out_summary = f"web_search xato: {sr.get('error')}"
             elif inst == "inst_figma":
-                database.add_log(task_id, inst, "INFO", "Doer figma_sync bilan dizayn ma'lumotlarini olmoqda...")
-                fig = tools.tool_figma_sync()
-                inst_ok = bool(fig.get("success"))
-                # `figma_sync` `output` maydoni bermaydi — status/error beradi.
-                # Avval `fig.get('output', fig.get('error',''))` o'qilardi va
-                # muvaffaqiyatli holatda dalil BO'SH chiqardi.
+                database.add_log(task_id, inst, "INFO", "Doer lokal Figma SVG dizaynini yaratmoqda...")
+                fig = tools.tool_figma_sync(requirement=task_goal, mode="local", agent_id="inst_figma")
+                inst_ok = bool(fig.get("success")) and bool(fig.get("preview_ok"))
+                if inst_ok:
+                    try:
+                        from app_adapter import STATIC_SCREENSHOTS
+                        fig_ws = workspace_manager.get_agent_workspace("inst_figma")
+                        preview_png = os.path.join(fig_ws, "inst_figma_preview.png")
+                        src_preview = fig.get("preview_path") or ""
+                        if not src_preview or not os.path.isfile(src_preview):
+                            raise RuntimeError("Preview PNG topilmadi")
+                        shutil.copyfile(src_preview, preview_png)
+                        os.makedirs(STATIC_SCREENSHOTS, exist_ok=True)
+                        shutil.copyfile(preview_png, os.path.join(STATIC_SCREENSHOTS, "inst_figma_preview.png"))
+                        screenshot_path = preview_png
+                        preview_url = "/static/screenshots/inst_figma_preview.png"
+                        target_url = fig.get("html_path") or "about:blank"
+                    except Exception as exc:
+                        inst_ok = False
+                        database.add_log(task_id, inst, "ERROR", f"Figma preview nusxalanmadi: {exc}")
+                        fig = {**fig, "error": f"Preview nusxalanmadi: {exc}"}
                 fig_status = fig.get("status") or ("ok" if inst_ok else "xato")
                 fig_error = str(fig.get("error") or "").strip()
                 doer_out_summary = (
-                    f"Amal: tools.py figma_sync\nHolat: {fig_status}\n"
-                    f"Komponentlar: {len(fig.get('components') or [])}\n"
-                    f"Ranglar: {len((fig.get('tokens') or {}).get('colors') or [])}"
+                    f"Amal: tools.py figma_sync (lokal SVG dizayn)\n"
+                    f"Holat: {fig_status}\n"
+                    f"Frames: {fig.get('frames')}, elementlar: {fig.get('elements')}\n"
+                    f"SVG: {len(fig.get('svg_paths') or [])} ta\n"
+                    f"Spec: {fig.get('spec_path')}\n"
+                    f"Synced: false (Figma cloud'ga yuborilmagan)"
                 )
                 if not inst_ok and fig_error:
                     doer_out_summary = f"Amal: tools.py figma_sync xato: {fig_error}"
@@ -1623,45 +1662,33 @@ async def run_agent_loop(
             if not inst_ok:
                 doer_failure = doer_out_summary
         elif subagent == "designer":
-            database.add_log(task_id, subagent, "INFO", "Doer Figma REST API'dan haqiqiy faylni olmoqda...")
-            figma_res = tools.tool_figma_sync(requirement=task_goal)
+            database.add_log(task_id, subagent, "INFO", "Doer lokal Figma SVG dizaynini yaratmoqda...")
+            figma_res = tools.tool_figma_sync(requirement=task_goal, mode="local", agent_id="designer")
             from app_adapter import STATIC_SCREENSHOTS
             preview_png = os.path.join(STATIC_SCREENSHOTS, "designer_preview.png")
-            designer_ok = bool(figma_res.get("success"))
+            designer_ok = bool(figma_res.get("success")) and bool(figma_res.get("preview_ok"))
             if designer_ok:
-                # Haqiqiy API natijasining qisqa vizual xulosasi (soxta Figma skrinshoti emas).
                 try:
-                    from PIL import Image, ImageDraw
-                    img = Image.new("RGB", (960, 540), (15, 23, 42))
-                    draw = ImageDraw.Draw(img)
-                    tokens = figma_res.get("tokens") or {}
-                    lines = [
-                        "FIGMA REST API - REAL FILE DATA",
-                        f"File: {str(figma_res.get('file_name', ''))[:48]}",
-                        f"Components: {len(figma_res.get('components') or [])}",
-                        f"Colors: {len(tokens.get('colors') or [])}",
-                        f"Fonts: {len(tokens.get('font_families') or [])}",
-                        str(figma_res.get("source_url", ""))[:70],
-                    ]
-                    for idx, line in enumerate(lines):
-                        draw.text((24, 24 + idx * 28), line, fill=(226, 232, 240))
+                    src_preview = figma_res.get("preview_path") or ""
+                    if not src_preview or not os.path.isfile(src_preview):
+                        raise RuntimeError("Preview PNG topilmadi")
                     os.makedirs(STATIC_SCREENSHOTS, exist_ok=True)
-                    img.save(preview_png, "PNG")
+                    shutil.copyfile(src_preview, preview_png)
                     shutil.copyfile(preview_png, os.path.join(STATIC_SCREENSHOTS, "latest.png"))
                     screenshot_path = preview_png
                     preview_url = "/static/screenshots/designer_preview.png"
-                    target_url = figma_res.get("source_url") or "https://www.figma.com"
+                    target_url = figma_res.get("html_path") or "about:blank"
                 except Exception as exc:
                     designer_ok = False
-                    database.add_log(task_id, subagent, "ERROR", f"Figma preview yaratilmadi: {exc}")
-                    figma_res = {"error": f"Preview yaratilmadi: {exc}"}
+                    database.add_log(task_id, subagent, "ERROR", f"Figma preview nusxalanmadi: {exc}")
+                    figma_res = {**figma_res, "error": f"Preview nusxalanmadi: {exc}"}
             dur_doer = round(time.time() - t_doer_start, 2)
             if designer_ok:
                 doer_out_summary = (
-                    f"Amal: Figma REST API ({figma_res.get('file_name')})\n"
-                    f"Manba: {figma_res.get('source_url')}\n"
-                    f"Komponentlar: {len(figma_res.get('components') or [])} ta\n"
-                    f"Ranglar: {len((figma_res.get('tokens') or {}).get('colors') or [])} ta\n"
+                    f"Amal: Figma lokal SVG dizayn ({figma_res.get('spec_path')})\n"
+                    f"Frames: {figma_res.get('frames')}, elementlar: {figma_res.get('elements')}\n"
+                    f"SVG: {len(figma_res.get('svg_paths') or [])} ta\n"
+                    f"Holat: synced: false (Figma cloud'ga yuborilmagan)\n"
                     f"Vaqt: {dur_doer}s"
                 )
             else:
@@ -1807,12 +1834,14 @@ async def run_agent_loop(
             fail_reason = shot_res.get("error") or "Skrinshot fayli yaratilmadi yoki bo'sh."
         elif not needs_screenshot:
             # Non-visual agents are judged by their own check_goal verdict.
+            non_visual_evidence = {
+                "evidence": (doer_out_summary or "")[:1500],
+                "captured_at": time.time(),
+            }
+            if screenshot_path:
+                non_visual_evidence["screenshot"] = screenshot_path
             goal_check = tools.tool_check_goal(
-                task_goal,
-                json.dumps({
-                    "evidence": (doer_out_summary or "")[:1500],
-                    "captured_at": time.time(),
-                }),
+                task_goal, json.dumps(non_visual_evidence),
             )
             if goal_check_passed(goal_check):
                 verdict = "PASS"
@@ -1849,20 +1878,33 @@ async def run_agent_loop(
         total_time = round(time.time() - start_total_time, 2)
 
         if verdict == "PASS":
+            gate_evidence: Dict[str, Any] = {
+                "evidence": (doer_out_summary or "")[:1500],
+                "screenshot": screenshot_path,
+                "captured_at": time.time(),
+            }
             if needs_screenshot:
-                evidence_str = (
-                    f"PASS: Nishon ({target_url}) tasdiqlandi. "
-                    f"Skrinshot artefakti: {screenshot_path}. Dvigatel xatosiz yakunlandi."
-                )
-            else:
-                # Non-visual agents prove themselves with their own output.
-                summary = (doer_out_summary or "").strip()
-                evidence_str = f"PASS: {subagent} vazifani bajardi. {summary}" if summary else (
-                    f"PASS: {subagent} vazifani bajardi."
-                )
-            await notify("checker", "PASS", out=evidence_str, screenshot_url=preview_url, evidence=evidence_str, dur=dur_checker)
+                gate_evidence["target_url"] = target_url
+            if shot_res.get("output_render"):
+                gate_evidence["render"] = shot_res["output_render"]
+            for model_key in ("model", "glb", "model_path", "output_model"):
+                if shot_res.get(model_key):
+                    gate_evidence["model"] = shot_res[model_key]
+                    break
+            artifacts = shot_res.get("model_artifacts") or []
+            if "model" not in gate_evidence and artifacts:
+                candidate = artifacts[0].get("path") if isinstance(artifacts[0], dict) else artifacts[0]
+                if candidate:
+                    gate_evidence["model"] = candidate
+            gate = evidence_gate.finalize_task(
+                task_id, "PASS", gate_evidence, task_goal,
+                workspace_manager.get_agent_workspace(subagent),
+            )
+            final_status = gate["status"]
+            evidence_str = gate["evidence"]
+            await notify("checker", final_status, out=evidence_str, screenshot_url=preview_url, evidence=evidence_str, dur=dur_checker)
             database.update_task_step(
-                task_id, "completed", "PASS", 
+                task_id, "completed", final_status,
                 screenshot_url=preview_url, evidence=evidence_str,
                 step_durations=step_durations, total_duration=total_time
             )
@@ -1874,14 +1916,14 @@ async def run_agent_loop(
                 database.add_log(task_id, subagent, "WARNING", f"Xotira yangilanmadi: {type(exc).__name__}: {exc}")
             if ws_broadcast:
                 await ws_broadcast({
-                    "type": "task_completed", 
-                    "task_id": task_id, 
-                    "status": "PASS", 
+                    "type": "task_completed",
+                    "task_id": task_id,
+                    "status": final_status,
                     "evidence": evidence_str,
                     "step_durations": step_durations,
                     "total_duration": total_time
                 })
-            return {"status": "PASS", "evidence": evidence_str, "screenshot_url": preview_url, "step_durations": step_durations, "total_duration": total_time}
+            return {"status": final_status, "evidence": evidence_str, "screenshot_url": preview_url, "step_durations": step_durations, "total_duration": total_time}
         else:
             evidence_str = f"FAIL (sabab: {fail_reason})"
             previous_failure = fail_reason

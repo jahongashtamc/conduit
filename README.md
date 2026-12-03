@@ -115,9 +115,14 @@ python conduit_app.py --no-window  # faqat servislar, oyna ochilmaydi
 ```bash
 cd backend
 python -m pip install -r requirements.txt
+npm install            # jonli brauzer paneli uchun Node playwright
 python main.py
 # Backend http://localhost:8000 da ishga tushadi
 ```
+
+`npm install` faqat backend papkasida kerak: brauzer paneli Node helper
+ishlatadi va Python Playwright uning `require('playwright')` talabini
+qondirmaydi. `python conduit.py doctor` buni alohida tekshiradi.
 
 ### Frontendni alohida sozlash:
 ```bash

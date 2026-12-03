@@ -11,12 +11,14 @@ import sys
 import json
 import uuid
 import asyncio
+import time
 from typing import Dict, Any, Optional, Callable
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 import database
 import memory_manager
 import workspace_manager
+import evidence_gate
 from engine.protocol import Command, Report
 from engine.heart import HeartStateMachine, enqueue_task, finish_task_in_queue
 
@@ -359,12 +361,24 @@ async def run_heartbeat_loop(
         if not cmd:
             # Miya ishni tugatdi
             final_status = state.get("status", "PASS")
+            final_evidence = state.get("thought", "Tugallandi")
+            if final_status == "PASS":
+                last_report = state.get("last_report") or {}
+                gate = evidence_gate.finalize_task(
+                    task_id, "PASS",
+                    {"evidence": final_evidence, "report": last_report.get("evidence", ""), "captured_at": time.time()},
+                    goal,
+                    workspace_manager.get_workspace_path(last_report.get("from_agent") or "scout"),
+                )
+                final_status = gate["status"]
+                final_evidence = gate["evidence"]
+                state["status"] = final_status
             await heart.transition(final_status, reason="Miya vazifa yakunlanganini ma'lum qildi")
-            
+
             database.save_brain_state(
                 task_id=task_id,
                 goal=goal,
-                thought=state.get("thought", "Tugallandi"),
+                thought=final_evidence,
                 plan=state.get("plan", []),
                 status=final_status,
                 attempt=heart.loop_count
@@ -373,7 +387,7 @@ async def run_heartbeat_loop(
                 task_id=task_id,
                 step="completed",
                 status=final_status,
-                evidence=state.get("thought", "Tugallandi"),
+                evidence=final_evidence,
                 screenshot_url=state.get("last_report", {}).get("screenshot_url") if state.get("last_report") else None
             )
 

@@ -653,3 +653,27 @@ git'da yo'q — endi yuklash vositasi bor); `/ws/task` frontend'da ishlatilmaydi
   "completed" edi va CLI muvaffaqiyatsiz montajni muvaffaqiyat deb ko'rsatardi).
 - Real tekshiruv (`pipe_340a92ee`): 2 sahna + fade 0.5s -> `montage.mp4`
   36 kadr, 24fps, 1280x720, 1.5s, audio bor — 171s, to'liq avtonom.
+
+## 2026-12-03: Dalil darvozasi va test izolyatsiyasi
+- ackend/evidence_gate.py::finalize_task barcha yakuniy PASS yozuvlarini tekshiradi; 3D uchun yangi render + GLB majburiy, nusxa workspaces/<agent>/evidence/<task_id>/ ga olinadi.
+- ackend/tests/conftest.py::isolated_runtime barcha test yozuvlarini vaqtinchalik DB/workspace/memory ildizlariga o'tkazadi.
+- Yakuniy: backend 54/54 (277.2s), voice 68, frontend lint/tsc/build OK, real E2E 	ask_073a21dd PASS, gate.py verify OK.
+- Qo'shimcha yaxshilash: frontend lint 0 ogohlantirish; audit_evidence.py --all/--json/--strict; backend 54/54 (273.6s).
+
+## 2026-12-03: brauzer paneli va terminal
+- backend/package.json dagi Node playwright o'rnatildi (backend/node_modules); doctor endi Python + Node playwright va chromiumni birga tekshiradi.
+- agy interaktiv buyrug'i modelni aniq beradi (gemini-4-hydrogen-medium); terminalda eski 3.8 Flash ogohlantirishi yo'q.
+- Tekshiruv: navigate Example Domain, frame HTTP 200 image/jpeg, terminal echo TERMINAL_OK.
+
+## 2026-12-03: subagent ishlamasligi tuzatishlari
+- database.repair_invalid_resource_limits startupda 0/0 limitni 5 USD / 1M tokenga tiklaydi; API nolni 422 bilan rad etadi.
+- Scout Google o'rniga DuckDuckGo HTML ishlatadi; evidence_gate scout uchun skrinshotni majburiy qildi.
+- conduit demo editor ffmpeg bilan 2 ta klip yaratib montaj qiladi (PASS 44s).
+
+## 2026-12-03: Figma subagenti
+- inst_figma va designer FIGMA_TOKEN yo'q bo'lsa lokal spec yaratadi (synced:false), preview PNG qoldiradi.
+- Lokal spec login/dashboard layoutlarini beradi; conduit demo figma aliasi ishlaydi.
+- Tekshiruv: inst_figma PASS 0.6s, designer PASS 44s, backend 54/54.
+- Tokenisiz rejim endi haqiqiy ko'p-ekranli dizayn beradi: SVG + JSON + HTML + PNG; `synced:false` (Figma cloudga yozilmaydi, SVG import qilinadi).
+- `_figma_render_preview` Playwright'ni ThreadPoolExecutor ichida ishlatadi; bitta so'ralgan aksent rang saqlanadi.
+- Tekshiruv: login `task_ede85a82` 2.39s, designer `task_495500f4` 47.08s, backend 54/54 (324.5s), frontend lint 0.

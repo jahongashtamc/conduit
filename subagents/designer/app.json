@@ -3,10 +3,10 @@
   "name": "Designer",
   "display_name_uz": "Designer (Figma)",
   "display_name_en": "Designer (Figma)",
-  "role_desc_uz": "UI/UX dizayn tizimlari, Figma spec va maketlar",
-  "role_desc_en": "UI/UX design systems, Figma specs, and components",
+  "role_desc_uz": "Lokal Figma-import UI/UX dizayni: ko'p ekranli SVG, spec, HTML va PNG preview",
+  "role_desc_en": "Local Figma-import UI/UX design: multi-screen SVG, spec, HTML and PNG preview",
   "target_app": "Figma",
   "status": "active",
   "icon": "Palette",
-  "version": "1.0.0"
+  "version": "2.0.0"
 }
