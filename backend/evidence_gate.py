@@ -452,6 +452,30 @@ def finalize_task(task_id: str, claim: str, evidence: Any, goal: str, workspace:
     # disk artefakti deb tekshirish noto'g'ri NEEDS_INSPECTION beradi.
     render = inspect("render", RENDER_KEYS, RENDER_EXTS) if need_visual else None
     model = inspect("model", MODEL_KEYS, MODEL_EXTS) if need_3d else None
+    if need_3d and not model and started is not None:
+        # Agent matnida GLB nomini yozmasa ham, shu vazifa davomida workspace
+        # ildizida yaratilgan haqiqiy GLB/GLTF eksportini topamiz. Aks holda
+        # Blender muvaffaqiyatli render qilib, model faylini qoldirsa ham
+        # "model dalili yo'q" degan noto'g'ri NEEDS_INSPECTION chiqardi.
+        discovered: List[Tuple[int, str]] = []
+        for name in os.listdir(ws):
+            if not name.lower().endswith((".glb", ".gltf")):
+                continue
+            candidate = os.path.join(ws, name)
+            try:
+                if not os.path.isfile(candidate):
+                    continue
+                mtime_ns = os.stat(candidate).st_mtime_ns
+                if mtime_ns < started - 2_000_000_000:
+                    continue
+                if _sha256(candidate) in fixture_hashes:
+                    continue
+            except OSError:
+                continue
+            discovered.append((mtime_ns, candidate))
+        if discovered:
+            model = max(discovered)[1]
+            checks.append(f"model: workspace ildizidan topildi: {os.path.basename(model)}")
     if need_visual:
         if started is None:
             issues.append(f"{agent_name} dalili uchun vazifa boshlanish belgisi (.start) topilmadi.")

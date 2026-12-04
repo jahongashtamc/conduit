@@ -682,3 +682,9 @@ git'da yo'q — endi yuklash vositasi bor); `/ws/task` frontend'da ishlatilmaydi
 - `tools.py::_voice_tool` natijani `_deliver_voice_artifact` orqali o'tkazadi; `CONDUIT_TASK_ID` bo'lsa WAV workspace ildiziga nusxalanadi, manba saqlanadi.
 - `conduit demo voice` PASS 61s (`task_33e65115`): workspace WAV 108,588 B + evidence audio, sha256 mos.
 - Tekshiruv: 3 yangi test, backend 55/55 (350.0s), voice 68, backend :8000 va frontend :3000 HTTP 200.
+
+## 2026-12-04: barcha subagentlar haqiqiy artefakt bilan
+- Blender wrapper renderdan keyin sahnani GLB qilib eksport qiladi (`model_output` meta); gate workspace ildizidagi yangi `.glb/.gltf` ni ham topadi.
+- `super_agent` nomi `superagent` talablariga alias qilindi; swarm PASS bo'lganda `mission_report_<id>.md` yoziladi.
+- `inst_web` har tekshiruvda skrinshot oladi; `inst_blender` GLB eksport qiladi.
+- Tekshiruv: sculptor/inst_blender/inst_web/inst_figma/designer/voice/slack/superagent demo PASS, target 39 test.

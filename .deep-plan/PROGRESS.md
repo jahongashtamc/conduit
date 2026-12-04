@@ -20,3 +20,5 @@ Yakunlandi: 2026-12-03. `gate.py verify` OK (faqat PROGRESS ogohlantirishi bor e
 - [x] Qadam 7 yakuniy: to'liq backend 54/54 (324.5s), `gate.py scan` yangilandi, `gate.py approve` + `check` OK.
 - [x] Qadam 8: voice WAV workspace'ga nusxalanadi (`_deliver_voice_artifact`), 3 regression test; `conduit demo voice` PASS 61s (`task_33e65115`), workspace va evidence audio 108,588 B, sha256 mos.
 - [x] Qadam 8 yakuniy: to'liq backend 55/55 (350.0s), voice 68 (16.78s), backend :8000 va frontend :3000 HTTP 200, `gate.py scan` + `gate.py verify` OK.
+- [x] Qadam 8 (davomi): barcha demo real artefakt bilan PASS - voice WAV, slack draft, superagent hisobot, sculptor/inst_blender GLB, inst_web/inst_figma/designer skrinshot; 16/16 demo.
+- [x] Qadam 8 yakuniy: target 39 passed; to'liq backend 414 passed (205.94s); DEBUG 20, TEST 20, PROJECT/time-log yangilandi.

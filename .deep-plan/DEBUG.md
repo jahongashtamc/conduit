@@ -569,3 +569,36 @@ Dalil: tuzatishdan oldin demo PASS evidence'ida faqat audio nusxasi bor edi, wor
 Tuzatish: `_voice_tool` natijasini `_deliver_voice_artifact` orqali o'tkazadi. `CONDUIT_TASK_ID` mavjud bo'lsa va WAV workspace tashqarisida bo'lsa, fayl `shutil.copy2` bilan workspace ildiziga nusxalanadi, qaytarilgan `wav_path` workspace'ga nisbatan bo'ladi, manba saqlanadi. Workspace ichidagi fayl o'zgartirilmaydi; vazifa konteksti yo'q CLI chaqiruviga tegmaydi.
 
 Tekshiruv: `tests/test_voice_artifact_delivery.py` — 3 passed; `conduit demo voice` PASS 61s (`task_33e65115`, workspace WAV + evidence audio, sha256 mos); voice suite 68 passed; to'liq backend 55/55 modul yashil, 350.0s; backend `:8000` va frontend `:3000` HTTP 200.
+
+## 20. 2026-12-04 - barcha subagentlar: bo'sh PASS o'rniga haqiqiy artefakt
+
+### 20.1 Voice: WAV workspace'dan tashqarida qolishi
+Alomat: `conduit demo voice` doer tugagach gate `voice_*.wav` faylini topmay, NEEDS_INSPECTION berardi; agent hisobotida fayl `voice/output/` da ko'rsatilgan edi.
+Ildiz sabab: `VoiceEngine` standart chiqish papkasi paket ichidagi `voice/output/`; `CONDUIT_VOICE_OUTPUT_DIR` muhit o'zgaruvchisi hisobga olinmasdi. `_deliver_voice_artifact` faqat `CONDUIT_TASK_ID` bo'lganda ishlardi, subagent esa voice paketini to'g'ridan chaqirardi.
+Dalil: `task_f48cc546` reportida `"audio: Dalil fayli topilmadi: voice_2f2e2aad2da0.wav"`, agent outputida fayl `E:\Conduit_new\voice\output\voice_2f2e2aad2da0.wav` (115,756 B) deb ko'rsatilgan; workspace'da WAV yo'q edi.
+Tuzatish: `voice/engine.py` `CONDUIT_VOICE_OUTPUT_DIR` ni o'qiydi va `allowed_root` ga qo'shadi; `backend/engine/cli_runner.py` har subagentga `CONDUIT_VOICE_OUTPUT_DIR=ws_dir` beradi; `tools.py::_deliver_voice_artifact` env yo'lini birinchi o'rinda ishlatadi.
+Tekshiruv: `conduit demo voice` -> `task_7fdb4dab` PASS 45s; `workspaces/voice/evidence/task_7fdb4dab/audio.wav` 107,052 B; `tests/test_voice_artifact_delivery.py` 3 passed.
+
+### 20.2 Superagent: bo'sh PASS (artifacts: {})
+Alomat: `conduit demo superagent` PASS deb belgilandi, lekin `report.json` da `artifacts: {}`, evidence papkasida faqat `{evidence, captured_at}` bor edi; haqiqiy missiya hisoboti yo'q edi.
+Ildiz sabab: kernel workspace nomi `super_agent` (pastki chiziq), `evidence_gate` esa faqat `superagent` uchun artefakt talab qilardi. Nom mos kelmagani uchun talab umuman ishlamadi. Swarm `.out` fayllari kengaytma bo'yicha filtrlanadi.
+Dalil: `task_21cda0b8` reportida `artifacts: {}`; DB `swarm_stages` da 2 bosqich real dalil bilan (scout render 285,935 B; inspector render + report) bor edi.
+Tuzatish: (1) `evidence_gate` da `super_agent -> superagent` alias; (2) `kernel.run_super_agent_swarm` PASS bo'lganda `mission_report_<id>.md` yozadi (goal, bosqichlar, artefakt va dalil) va uni evidence sifatida uzatadi; (3) `test_super_agent_alias_requires_real_report` regressiyasi.
+Tekshiruv: `task_320db4a2` PASS 226s; `workspaces/super_agent/evidence/task_320db4a2/report.md` 836 B, ichida 2 real bosqich; `tests/test_evidence_gate.py` 23 passed.
+
+### 20.3 Sculptor/inst_blender: render bor, GLB yo'q
+Alomat: 3D vazifa render PNG bilan yakunlanardi, lekin `model_artifacts: []` va gate "3D vazifa uchun haqiqiy model (GLB) dalili topilmadi" bilan NEEDS_INSPECTION berardi.
+Ildiz sabab: `build_blender_headless_script` faqat render qilardi, sahnani model formatida eksport qilmasdi; `inst_blender` branchi ham faqat primitiv yaratardi.
+Dalil: `task_33dd803b` render 1,809,366 B, 1920x1080, ammo `model_artifacts: []`; `task_f7d9f828` gate xabari aynan shu.
+Tuzatish: wrapper renderdan keyin MESH bo'lsa `export_scene.gltf(..., export_format='GLB')` qiladi va `model_output` meta qaytaradi; `execute_blender_headless` `<ws>/<safe_model_name>.glb` yo'lini har urinishga beradi; `inst_blender` bpy kodi default obyektlarni o'chirib, GLB eksport qiladi; gate workspace ildizidan yangi `.glb/.gltf` ni ham topadi.
+Tekshiruv: to'g'ridan probe `cube_probe.glb` 3,552 B, 2 mesh, 24 triangle; `conduit demo sculptor` `task_9316eb95` PASS 64s, `model.glb` 15,532 B, 6 mesh/238 triangle; `inst_blender` `task_45a48d11` PASS; target testlar 39 passed.
+
+### 20.4 inst_web: skrinshot dalili yo'q
+Alomat: sahifa ochilgan bo'lsa ham gate "haqiqiy skrinshot (PNG/JPG) topilmadi" bilan NEEDS_INSPECTION berardi.
+Ildiz sabab: branch faqat `interact_web` chaqirardi (u skrinshot fayl qoldirmaydi); `tool_screenshot` faqat "skrinshot ol" so'zi bo'lganda ishlardi.
+Dalil: `task_0cec5bf5` reportida `"inst_web vazifasi uchun haqiqiy skrinshot (PNG/JPG) topilmadi"`, workspace'da PNG yo'q.
+Tuzatish: `inst_web` branchi har tekshiruvda `tools.tool_screenshot(url, <ws>/screenshot_<ms>.png)` chaqiradi va natijani doer xulosasiga qo'shadi; `interact_web` ham davom etadi.
+Tekshiruv: `task_70d08640` PASS 4s; `workspaces/inst_web/evidence/task_70d08640/render.png` 37,033 B, 1280x801.
+
+### 20.5 Qolgan demo tasdiqlari
+`inst_figma` `task_806a2697` PASS 4s (render 109,724 B); `designer` `task_fda8fd7e` PASS 57s (render 108,702 B, `synced:false`); `scout` `task_2ea3414b` PASS 57s (render 37,033 B); `painter`, `animator`, `editor`, `notion`, `sentinel`, `inspector`, `inst_image`, `slack` avvalgi bo'limlarda real artefakt bilan PASS.

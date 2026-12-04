@@ -495,6 +495,7 @@ def build_blender_headless_script(
     output_path: Optional[str] = None,
     quality: Optional[str] = None,
     profile_override: Optional[Dict[str, Any]] = None,
+    model_output_path: Optional[str] = None,
 ) -> str:
     """Agent bpy skriptini yagona, barqaror headless render wrapperiga o'raydi.
 
@@ -507,6 +508,7 @@ def build_blender_headless_script(
     """
     profile = profile_override or _blender_quality_profile(quality)
     target = os.path.abspath(output_path or "render_snapshot.png")
+    model_target = os.path.abspath(model_output_path) if model_output_path else ""
     samples = int(profile["samples"])
     min_dim = int(profile["min_dimension"])
     engine = str(profile["engine"])
@@ -516,6 +518,7 @@ def build_blender_headless_script(
 import bpy as _nexus_bpy
 import json as _nexus_json
 import math as _nexus_math
+import os as _nexus_os
 import traceback as _nexus_traceback
 import mathutils as _nexus_mathutils
 
@@ -717,6 +720,21 @@ finally:
         else:
             _nexus_error = _nexus_error or f"render: {{_nexus_render_exc}}"
 
+    # Render muvaffaqiyatli bo'lsa, sahnani GLB sifatida ham eksport qilamiz.
+    # 3D vazifada faqat PNG yetarli emas: keyingi vosita/marketplace uchun
+    # haqiqiy model fayli (mesh/poligon) dalil bo'lishi shart.
+    _nexus_model_path = {model_target!r}
+    _nexus_model_ok = False
+    if _nexus_render_ok and _nexus_model_path:
+        try:
+            if any(_o.type == 'MESH' for _o in _nexus_scene.objects):
+                _nexus_bpy.ops.export_scene.gltf(
+                    filepath=_nexus_model_path, export_format='GLB'
+                )
+                _nexus_model_ok = _nexus_os.path.isfile(_nexus_model_path)
+        except Exception:
+            _nexus_traceback.print_exc()
+
     print("NEXUS_RENDER_META " + _nexus_json.dumps({{
         "quality": {profile['name']!r},
         "engine": _nexus_scene.render.engine,
@@ -725,6 +743,7 @@ finally:
         "height": int(_nexus_scene.render.resolution_y),
         "output": {target!r},
         "render_ok": _nexus_render_ok,
+        "model_output": _nexus_model_path if _nexus_model_ok else None,
         "fallback": _nexus_render_fallback,
         "script_error": _nexus_error,
         "framing": _nexus_framing,
@@ -1098,6 +1117,8 @@ def execute_blender_headless(
     profile = _blender_quality_profile(quality)
     script_path = os.path.join(ws_sculptor, "generate_model.py")
     output_render_path = os.path.join(ws_sculptor, output_filename)
+    safe_model_name = re.sub(r"[^A-Za-z0-9_-]+", "_", str(model_name or "3d_scene")).strip("_") or "3d_scene"
+    model_output_path = os.path.join(ws_sculptor, f"{safe_model_name}.glb")
 
     blender_exe = find_app_executable("blender")
     start_t = time.time()
@@ -1122,7 +1143,9 @@ def execute_blender_headless(
     if blender_exe and os.path.exists(blender_exe):
         for attempt_index, attempt_profile in enumerate(attempt_profiles):
             headless_script = build_blender_headless_script(
-                script_code, output_render_path, profile_override=attempt_profile,
+                script_code, output_render_path,
+                profile_override=attempt_profile,
+                model_output_path=model_output_path,
             )
             with open(script_path, "w", encoding="utf-8") as f:
                 f.write(headless_script)

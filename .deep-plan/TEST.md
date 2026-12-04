@@ -341,3 +341,22 @@ majburiy nusxalanadi. Batafsil: `DEBUG.md` 18-bo'lim.
 
 Ovoz fayli endi vazifa workspace'ida ham, o'zgarmas evidence papkasida ham
 mavjud. Batafsil: `DEBUG.md` 19-bo'lim.
+## 20. 2026-12-04 - barcha subagentlar haqiqiy artefakt bilan
+
+| Tekshiruv | Haqiqiy natija |
+|---|---|
+| Target testlar (`test_evidence_gate` + `test_faza4_adapters_and_sculptor`) | 39 passed, 35.94s |
+| Blender GLB probe | `cube_probe.glb` 3,552 B; 2 mesh, 24 triangle, 48 vertex, 1 material |
+| `conduit demo sculptor` | PASS 64s; `task_9316eb95`; `model.glb` 15,532 B, 6 mesh/238 triangle; render 2,030,360 B, 1920x1080 |
+| `conduit demo inst_blender` | PASS (`task_45a48d11`); render 1,175,589 B, 1920x1080; GLB eksport |
+| `conduit demo inst_web` | PASS 4s; `task_70d08640`; `render.png` 37,033 B, 1280x801 |
+| `conduit demo inst_figma` | PASS 4s; `task_806a2697`; `render.png` 109,724 B, 1600x2037 |
+| `conduit demo designer` | PASS 57s; `task_fda8fd7e`; `render.png` 108,702 B, `synced:false` |
+| `conduit demo voice` | PASS 45s; `task_7fdb4dab`; `audio.wav` 107,052 B |
+| `conduit demo slack` | PASS 44s; `task_c9fae47e`; `draft.json` 647 B, real Slack blocks |
+| `conduit demo superagent` | PASS 226s; `task_320db4a2`; `report.md` 836 B, 2 real bosqich |
+| `tests/test_voice_artifact_delivery.py` | 3 passed |
+| `test_super_agent_alias_requires_real_report` | passed (bo'sh evidence -> NEEDS_INSPECTION; real report -> PASS) |
+
+Har bir demo dalili `workspaces/<agent>/evidence/<task_id>/` ichida render/model/audio/report bilan mavjud. Figma va designer tokenisiz rejimda `synced:false` — bu halol holat, Figma cloudga yozilmagan.
+| Backend to'liq (`pytest -q`) | 414 passed, 205.94s |
