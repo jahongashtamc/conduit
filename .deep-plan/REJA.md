@@ -60,4 +60,12 @@ Tugash sharti: `FIGMA_TOKEN` yo'q holda login va dashboard uchun kamida 2 frame,
 
 Eng sodda variant: mavjud `tool_figma_local_spec` ni SVG renderer + Playwright preview bilan kengaytirish; yangi Figma SDK yoki token talab qilmaydi.
 
+## 8. Barcha subagentlar uchun artefakt darvozasi va sifat
+
+Nima qilinadi va qaysi fayllar: `backend/evidence_gate.py` ga agent turiga qarab artefakt qoidalari qo'shiladi — painter uchun haqiqiy rasm, animator uchun GIF/MP4, editor uchun MP4, notion/slack uchun md+json, sentinel uchun `security_scan` hisoboti, inspector uchun screenshot+hisobot, voice uchun WAV, superagent uchun hisobot; har biri `evidence/<task_id>/` ga hash bilan nusxalanadi va matn-only PASS rad etiladi. `backend/tools.py` da `tool_gen_image` tekstura/pattern so'rovlarida kub o'rniga real protsedurali pattern chizadi, `tool_anim_render` bo'sh keyframe'da tushunarli xato beradi, `tool_notion_draft`/`tool_slack_draft` bo'sh va shablon matnni rad etadi; `subagents/{animator,painter,notion,slack,inspector,sentinel,editor}/role.md` va `inner/doer.md` real artefakt talabiga moslanadi.
+
+Tugash sharti: matn-only PASS hech bir agentda o'tmaydi; painter "tekstura pattern" so'rovida 256+ o'lchamli, 16+ rangli real pattern beradi (kub emas); animator bo'sh keyframe bilan PASS olmaydi; notion/slack bo'sh shablonni qaytarmaydi; sentinel hisoboti, editor MP4 metrikasi va inspector screenshoti evidence papkasida hash bilan turadi; har bir agent uchun kamida bitta E2E yoki unit regressiya testi bor; backend 54/54, voice 68, frontend lint/tsc/build, `gate.py verify` OK.
+
+Eng sodda variant: mavjud `finalize_task` ga agent→artefakt jadvalini qo'shish, mavjud `validate_render_image` va fayl kengaytmalaridan foydalanish; yangi API yoki model talab qilinmaydi.
+
 TASDIQ: HA

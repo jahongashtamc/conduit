@@ -137,14 +137,16 @@ def cmd_wait(args):
                 elapsed = round(time.time() - start_time, 1)
                 print(f"  \033[90m...\033[0m {tid} bosqich: {step} ({elapsed}s)")
             
-            if status in ("PASS", "FAIL", "BLOCKED"):
+            if status in ("PASS", "FAIL", "BLOCKED", "NEEDS_INSPECTION"):
                 completed_tasks[tid] = task_data
                 total_dur = task_data.get("total_duration")
                 if not isinstance(total_dur, (int, float)):
                     total_dur = round(time.time() - start_time, 2)
                 
                 status_color = "\033[32m" if status == "PASS" else "\033[31m" if status == "FAIL" else "\033[33m"
-                status_icon = "[PASS]" if status == "PASS" else "[FAIL]" if status == "FAIL" else "[BLOCKED]"
+                status_icon = {"PASS": "[PASS]", "FAIL": "[FAIL]", "BLOCKED": "[BLOCKED]"}.get(
+                    status, "[TEKSHIRUV]"
+                )
                 print(f"  {status_color}{status_icon}\033[0m {tid} ({task_data.get('target_agent')}) | {total_dur}s")
                 if task_data.get("evidence"):
                     print(f"     Dalil: {task_data.get('evidence')[:100]}")
@@ -216,7 +218,7 @@ def cmd_watch(args):
                 print(f"    {color}[{ts} {level}]\033[0m {(entry.get('message') or '')[:140]}")
             last_log_count = len(logs)
 
-        if status in ("PASS", "FAIL", "BLOCKED"):
+        if status in ("PASS", "FAIL", "BLOCKED", "NEEDS_INSPECTION"):
             final_status = status
             break
         time.sleep(1.0)
@@ -558,8 +560,8 @@ def cmd_demo(args):
         if step != last_step:
             last_step = step
             print(f"  \033[90mbosqich: {step} ({round(_t.time()-start)}s)\033[0m")
-        if t.get("status") in ("PASS", "FAIL", "BLOCKED"):
-            color = "\033[32m" if t["status"] == "PASS" else "\033[31m"
+        if t.get("status") in ("PASS", "FAIL", "BLOCKED", "NEEDS_INSPECTION"):
+            color = "\033[32m" if t["status"] == "PASS" else "\033[31m" if t["status"] == "FAIL" else "\033[33m"
             print(f"  {color}[{t['status']}][0m {round(_t.time()-start)}s")
             if t.get("evidence"):
                 print(f"     Dalil: {t['evidence'][:120]}")

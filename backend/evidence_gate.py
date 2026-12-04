@@ -16,7 +16,7 @@ import re
 import shutil
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import app_adapter
 
@@ -33,6 +33,19 @@ MODEL_KEYS = ("model", "glb", "model_path", "glb_path", "output_model")
 RENDER_KEYS = ("render", "blender_render", "render_path", "screenshot", "render_snapshot")
 MODEL_EXTS = (".glb", ".gltf", ".fbx", ".obj", ".stl", ".blend")
 RENDER_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+VIDEO_EXTS = (".mp4", ".webm", ".mov", ".mkv")
+ANIM_EXTS = (".gif", ".mp4", ".webm")
+AUDIO_EXTS = (".wav", ".mp3", ".ogg", ".m4a")
+TEXT_EXTS = (".md", ".json", ".txt")
+
+IMAGE_KEYS = ("image", "image_path", "painting", "output", "file", "render", "screenshot")
+VIDEO_KEYS = ("video", "video_path", "mp4", "output", "file")
+ANIM_KEYS = ("animation", "animation_path", "gif", "output", "file")
+AUDIO_KEYS = ("audio", "audio_path", "voice", "wav", "output", "file")
+TEXT_KEYS = ("draft", "markdown", "markdown_path", "report", "report_path",
+             "json", "blocks", "blocks_json_path", "payload_path", "output", "file",
+             "spec", "spec_path")
 
 LOGGER = logging.getLogger("conduit.evidence_gate")
 
@@ -111,6 +124,31 @@ def _fixture_hashes(workspace: str) -> set:
     return hashes
 
 
+def _find_nested_workspace_file(base: str, name: str) -> Optional[str]:
+    """Workspace ichidagi ma'lum artefakt papkalaridan faylni topadi.
+
+    Inspector skrinshotlari `.agent-studio/captures/` ichida yotadi; agent
+    ko'pincha faqat fayl nomini yozadi. Faqat workspace ichida, `history/`
+    va `evidence/`dan tashqarida qidiramiz.
+    """
+    skip = {".git", "node_modules", "history", "evidence", ".next", "__pycache__"}
+    best: Optional[Tuple[float, str]] = None
+    for root, dirs, files in os.walk(base):
+        dirs[:] = [d for d in dirs if d.lower() not in skip]
+        if name not in files:
+            continue
+        candidate = os.path.realpath(os.path.join(root, name))
+        try:
+            if os.path.commonpath((base, candidate)) != base or not os.path.isfile(candidate):
+                continue
+            mtime = os.path.getmtime(candidate)
+        except OSError:
+            continue
+        if best is None or mtime > best[0]:
+            best = (mtime, candidate)
+    return best[1] if best else None
+
+
 def _resolve_artifact(path: object, workspace: str, task_id: str) -> str:
     if not isinstance(path, str) or not path.strip():
         raise ValueError("Dalil yo'li ko'rsatilmagan.")
@@ -119,11 +157,16 @@ def _resolve_artifact(path: object, workspace: str, task_id: str) -> str:
         raise ValueError("3D dalil uchun URL emas, diskdagi fayl kerak.")
     ws = _workspace(workspace)
     # Agentlar ko'pincha faqat fayl nomini yozadi — workspace ichidan qidiramiz.
+    base = os.path.realpath(ws)
     if os.path.isabs(candidate):
         resolved = os.path.realpath(candidate)
     else:
-        resolved = os.path.realpath(os.path.join(ws, os.path.basename(candidate)))
-    base = os.path.realpath(ws)
+        name = os.path.basename(candidate)
+        resolved = os.path.realpath(os.path.join(ws, name))
+        if not os.path.isfile(resolved):
+            nested = _find_nested_workspace_file(base, name)
+            if nested:
+                resolved = nested
     if os.path.commonpath((base, resolved)) != base:
         raise ValueError(f"Dalil workspace tashqarisida: {candidate}")
     rel = os.path.relpath(resolved, base).replace("\\", "/")
@@ -153,6 +196,13 @@ def _candidate_paths(evidence: Any, keys: tuple, extensions: tuple) -> List[str]
                 result.append(value.strip())
             elif isinstance(value, (list, tuple)):
                 result.extend(str(v) for v in value if str(v).strip() and keep(str(v)))
+        # Agentlar dalilni `evidence`, `summary`, `output` kabi turli kalitlarda
+        # yuboradi. Barcha matn qiymatlaridan faqat shu turdagi fayl nomlarini
+        # ajratamiz — kengaytma filtri PNG'ni model deb olishning oldini oladi.
+        blob = " ".join(str(v) for v in evidence.values() if isinstance(v, str))
+        for match in re.findall(r"[A-Za-z0-9_.\-]+\.(?:[A-Za-z0-9]+)", blob):
+            if keep(match):
+                result.append(match)
     if isinstance(evidence, str):
         # Matndan faqat shu turdagi fayllarni ajratamiz: render matni ichidagi
         # PNG model deb qabul qilinmasligi kerak (aynan shu xato PASS bergan).
@@ -173,6 +223,112 @@ def _is_3d(goal: str, evidence: Any) -> bool:
 def _claims_failure(claim: str) -> bool:
     text = (claim or "").lower()
     return any(marker in text for marker in FAIL_MARKERS)
+
+
+def _validate_image_artifact(path: str) -> dict:
+    """Rasm artefakti: o'lcham, ranglar va bo'sh bo'lmagan kadr."""
+    result: Dict[str, Any] = {"valid": False, "issues": []}
+    try:
+        from PIL import Image
+
+        with Image.open(path) as image:
+            width, height = image.size
+            colors = image.convert("RGB").getcolors(maxcolors=1_000_000) or []
+        result.update(width=width, height=height, colors=len(colors))
+        if width < 128 or height < 128:
+            result["issues"].append(f"juda kichik: {width}x{height}")
+        if len(colors) < 8:
+            result["issues"].append(f"juda kam rang: {len(colors)}")
+    except (OSError, ValueError) as exc:
+        result["issues"].append(f"rasm o'qilmadi: {exc}")
+    result["valid"] = not result["issues"]
+    return result
+
+
+def _validate_animation(path: str) -> dict:
+    result: Dict[str, Any] = {"valid": False, "issues": []}
+    if path.lower().endswith(".gif"):
+        try:
+            from PIL import Image
+
+            with Image.open(path) as image:
+                frames = int(getattr(image, "n_frames", 1))
+                width, height = image.size
+            result.update(width=width, height=height, frames=frames)
+            if frames < 8:
+                result["issues"].append(f"juda kam kadr: {frames}")
+            if width < 200 or height < 120:
+                result["issues"].append(f"juda kichik: {width}x{height}")
+        except (OSError, ValueError) as exc:
+            result["issues"].append(f"GIF o'qilmadi: {exc}")
+    else:
+        import tools
+
+        meta = tools._probe_video_meta(path)
+        frames = tools._probe_video_frames(path)
+        result.update(meta)
+        result["frames"] = frames
+        if not meta:
+            result["issues"].append("video o'qilmadi")
+        elif float(meta.get("duration") or 0) < 0.5:
+            result["issues"].append("davomiylik 0.5s dan kam")
+        if frames and frames < 8:
+            result["issues"].append(f"juda kam kadr: {frames}")
+    result["valid"] = not result["issues"]
+    return result
+
+
+def _validate_audio_artifact(path: str) -> dict:
+    result: Dict[str, Any] = {"valid": False, "issues": []}
+    try:
+        import wave
+
+        with wave.open(path, "rb") as handle:
+            frames = handle.getnframes()
+            rate = handle.getframerate()
+        duration = frames / float(rate or 1)
+        result.update(frames=frames, sample_rate=rate, duration=round(duration, 3))
+        if duration < 0.3:
+            result["issues"].append("audio 0.3s dan qisqa")
+    except (OSError, EOFError, ValueError) as exc:
+        result["issues"].append(f"audio o'qilmadi: {exc}")
+    result["valid"] = not result["issues"]
+    return result
+
+
+def _validate_text_artifact(path: str) -> dict:
+    result: Dict[str, Any] = {"valid": False, "issues": []}
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+    except OSError as exc:
+        result["issues"].append(f"matn o'qilmadi: {exc}")
+        return result
+    result["chars"] = len(text.strip())
+    if len(text.strip()) < 80:
+        result["issues"].append(f"matn juda qisqa: {len(text.strip())} belgi")
+    placeholders = ("bu qoralama matni", "## bo'lim", "- bir\n- ikki", "lorem ipsum")
+    if any(marker in text.lower() for marker in placeholders):
+        result["issues"].append("shablon/bo'sh qoralama matni")
+    result["valid"] = not result["issues"]
+    return result
+
+
+def _validate_json_report(path: str) -> dict:
+    result: Dict[str, Any] = {"valid": False, "issues": []}
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError) as exc:
+        result["issues"].append(f"JSON o'qilmadi: {exc}")
+        return result
+    result["keys"] = sorted(data)[:20] if isinstance(data, dict) else []
+    if not isinstance(data, dict):
+        result["issues"].append("JSON obyekt emas")
+    elif "files_scanned" in data and int(data.get("files_scanned") or 0) <= 0:
+        result["issues"].append("fayl skanerlanmagan")
+    result["valid"] = not result["issues"]
+    return result
 
 
 def _check_goal(goal: str, evidence: dict, started_ns: Optional[int]) -> dict:
@@ -230,28 +386,39 @@ def finalize_task(task_id: str, claim: str, evidence: Any, goal: str, workspace:
         "checks": checks,
         "issues": issues,
     }
-    need_3d = _is_3d(goal or "", evidence)
+    need_3d = _is_3d(goal or "", evidence) or os.path.basename(os.path.normpath(workspace)) == "inst_blender"
     os.makedirs(dest, exist_ok=True)
     copied: Dict[str, Dict[str, Any]] = {}
 
-    def inspect(kind: str, keys: tuple, extensions: tuple) -> Optional[str]:
+    def inspect(kind: str, keys: tuple, extensions: tuple,
+                validator=None, prefer=None) -> Optional[str]:
         chosen: Optional[str] = None
+        rejected: List[str] = []
         for raw in _candidate_paths(evidence, keys, extensions):
             try:
                 path = _resolve_artifact(raw, ws, task_id)
             except ValueError as exc:
-                issues.append(f"{kind}: {exc}")
+                rejected.append(f"{kind}: {exc}")
                 continue
             if os.path.splitext(path)[1].lower() not in extensions:
-                issues.append(f"{kind}: noto'g'ri fayl turi: {os.path.basename(path)}")
+                rejected.append(f"{kind}: noto'g'ri fayl turi: {os.path.basename(path)}")
+                continue
+            if prefer is not None and not prefer(path):
+                rejected.append(f"{kind}: kirish/eskirgan fayl rad etildi: {os.path.basename(path)}")
                 continue
             digest = _sha256(path)
             if digest in fixture_hashes:
-                issues.append(f"{kind}: test fixturasi hash'i rad etildi ({digest[:12]}).")
+                rejected.append(f"{kind}: test fixturasi hash'i rad etildi ({digest[:12]}).")
                 continue
             if started is not None and os.stat(path).st_mtime_ns < started - 2_000_000_000:
-                issues.append(f"{kind}: fayl vazifa boshlanishidan oldin yaratilgan.")
+                rejected.append(f"{kind}: fayl vazifa boshlanishidan oldin yaratilgan.")
                 continue
+            if validator is not None:
+                validation = validator(path)
+                report[f"{kind}_validation"] = validation
+                if not validation.get("valid"):
+                    rejected.extend(f"{kind}: {item}" for item in validation.get("issues", []))
+                    continue
             chosen = path
             copied[kind] = {
                 "source": os.path.relpath(path, ws).replace("\\", "/"),
@@ -261,6 +428,10 @@ def finalize_task(task_id: str, claim: str, evidence: Any, goal: str, workspace:
             }
             checks.append(f"{kind}: fayl mavjud, yangi, workspace ichida, hash hisoblandi.")
             break
+        if chosen is None and rejected:
+            # Faqat mos nomzod topilmasa sabablarni ko'rsatamiz. Aks holda
+            # eski nomzodning xatosi yangi, to'g'ri artefaktni bloklab qo'yardi.
+            issues.extend(rejected)
         return chosen
 
     agent_name = os.path.basename(os.path.normpath(ws))
@@ -268,7 +439,10 @@ def finalize_task(task_id: str, claim: str, evidence: Any, goal: str, workspace:
     # holda matn-only "PASS" haqiqiy brauzer ishini isbotlamaydi. Skill testi
     # esa brauzer ochmaydi, shuning uchun bu talabdan ozod.
     is_skill_test = (task_id or "").startswith("skilltest_")
-    need_visual = need_3d or (agent_name in {"scout", "inst_figma", "designer"} and not is_skill_test)
+    need_visual = need_3d or (
+        agent_name in {"scout", "inst_figma", "designer", "inspector", "inst_web"}
+        and not is_skill_test
+    )
 
     # 3D bo'lmagan boshqa agentlarda `screenshot` ko'pincha URL bo'ladi; uni
     # disk artefakti deb tekshirish noto'g'ri NEEDS_INSPECTION beradi.
@@ -300,6 +474,63 @@ def finalize_task(task_id: str, claim: str, evidence: Any, goal: str, workspace:
                 issues.append("model: GLB/GLTF eksporti talab qilinadi.")
             if model_check.get("error"):
                 issues.append(f"model: o'qilmadi: {model_check['error']}")
+
+    def require(kind: str, keys: tuple, extensions: tuple, validator,
+                message: str, prefer=None, dest_name: Optional[str] = None) -> Optional[str]:
+        path = inspect(kind, keys, extensions, validator=validator, prefer=prefer)
+        if not path:
+            issues.append(message)
+            return None
+        ext = os.path.splitext(path)[1].lower() or ".bin"
+        destination = os.path.join(dest, dest_name or f"{kind}{ext}")
+        try:
+            shutil.copy2(path, destination)
+            copied[kind]["copy"] = os.path.relpath(destination, ws).replace("\\", "/")
+        except OSError as exc:
+            issues.append(f"{kind}: nusxa ko'chirilmadi: {exc}")
+        return path
+
+    def _not_input_video(path: str) -> bool:
+        lowered = path.lower()
+        return not any(part in lowered for part in ("demo_clips", "clip_red", "clip_blue", "/input"))
+
+    # Har bir agent o'z ishining HAQIQIY mahsulotini qoldirishi shart. Matn-only
+    # PASS endi hech qayerda o'tmaydi: painter rasm, animator animatsiya,
+    # editor video, notion/slack qoralama, sentinel hisobot, voice audio.
+    if agent_name == "painter":
+        require("image", IMAGE_KEYS, IMAGE_EXTS, _validate_image_artifact,
+                "painter uchun haqiqiy rasm (PNG/JPG) topilmadi.")
+    if agent_name in {"animator", "inst_video"}:
+        require("animation", VIDEO_KEYS + ANIM_KEYS, ANIM_EXTS, _validate_animation,
+                f"{agent_name} uchun haqiqiy GIF/MP4 topilmadi.")
+    if agent_name == "editor":
+        require("video", VIDEO_KEYS, VIDEO_EXTS, _validate_animation,
+                "editor uchun haqiqiy montaj MP4 topilmadi.",
+                prefer=_not_input_video)
+    if agent_name == "notion":
+        require("draft", TEXT_KEYS, (".md",), _validate_text_artifact,
+                "notion uchun mazmunli Markdown qoralama topilmadi.")
+        require("blocks", TEXT_KEYS, (".json",), _validate_json_report,
+                "notion uchun bloklar JSON topilmadi.")
+    if agent_name == "slack":
+        require("draft", TEXT_KEYS, (".md", ".json"), _validate_text_artifact,
+                "slack uchun mazmunli qoralama topilmadi.")
+    if agent_name == "sentinel":
+        require("report", TEXT_KEYS, (".json",), _validate_json_report,
+                "sentinel uchun security_scan hisoboti topilmadi.",
+                dest_name="security_scan.json")
+    if agent_name == "inspector":
+        require("report", TEXT_KEYS, (".md",), _validate_text_artifact,
+                "inspector uchun mazmunli tekshiruv hisoboti (.md) topilmadi.")
+    if agent_name == "voice":
+        require("audio", AUDIO_KEYS, AUDIO_EXTS, _validate_audio_artifact,
+                "voice uchun haqiqiy WAV audio topilmadi.")
+    if agent_name == "superagent":
+        require("report", TEXT_KEYS, (".md",), _validate_text_artifact,
+                "superagent uchun mazmunli yakuniy hisobot topilmadi.")
+    if agent_name == "inst_image":
+        require("image", IMAGE_KEYS, IMAGE_EXTS, _validate_image_artifact,
+                "inst_image uchun haqiqiy rasm topilmadi.")
     for kind, path in (("render", render), ("model", model)):
         if path:
             ext = os.path.splitext(path)[1].lower() or ".png"
@@ -312,6 +543,19 @@ def finalize_task(task_id: str, claim: str, evidence: Any, goal: str, workspace:
             goal_check_evidence[kind] = os.path.join(dest, f"{kind}{os.path.splitext(path)[1]}")
             if kind == "render":
                 goal_check_evidence["screenshot"] = goal_check_evidence[kind]
+    # `require()` bilan tasdiqlangan har qanday artefakt (image, animation,
+    # video, draft, report, audio) check_goal uchun ham ko'rinishi shart.
+    # Aks holda `{"screenshot": ""}` kabi bo'sh qiymat "Dalil fayli topilmadi:"
+    # beradi va haqiqiy natija NEEDS_INSPECTION bo'lib qoladi.
+    for kind, data in copied.items():
+        copy_rel = data.get("copy")
+        if not copy_rel:
+            continue
+        copy_path = os.path.join(ws, copy_rel.replace("/", os.sep))
+        goal_check_evidence[kind] = copy_path
+        if kind in {"render", "image", "animation", "video"}:
+            if not str(goal_check_evidence.get("screenshot") or "").strip():
+                goal_check_evidence["screenshot"] = copy_path
     goal_check = _check_goal(goal or "", goal_check_evidence, started)
     report["goal_check"] = goal_check
     if goal_check.get("verdict") == "FAIL":
@@ -339,10 +583,12 @@ def finalize_task(task_id: str, claim: str, evidence: Any, goal: str, workspace:
                 f"render {data['size']} B, {validation.get('width')}x{validation.get('height')}, "
                 f"sha256 {data['sha256'][:12]}"
             )
-        else:
+        elif kind == "model":
             validation = report.get("model_validation") or {}
             parts.append(
                 f"model {data['size']} B, {validation.get('meshes')}mesh/{validation.get('triangles')}poligon, "
                 f"sha256 {data['sha256'][:12]}"
             )
+        else:
+            parts.append(f"{kind} {data['size']} B, sha256 {data['sha256'][:12]}")
     return {"status": "PASS", "evidence": " ".join(parts), "report": report}

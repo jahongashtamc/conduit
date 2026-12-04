@@ -13,3 +13,9 @@ Rastrli grafika, teksturalar yaratish, procedural materiallar va rasm ishlovlari
 - `screenshot`
 - `run_process`
 - `get_logs`
+
+## Sifat talablari
+- "Tekstura", "pattern", "naqsh", "abstract", "gradient" so'ralganda butun kadrni
+  qoplaydigan naqsh chiqar; bitta kub va tagiga yozilgan matn qabul qilinmaydi.
+- Natija kamida 256x256, haqiqiy ranglar (>=16 xil rang) va nol bo'lmagan hajmga ega.
+- Vazifadagi rang, o'lcham va uslubni saqla; standart shablonni ishlatma.

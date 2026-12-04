@@ -10,6 +10,9 @@
 
    Ko'p qatorli matnda `\n` ishlatiladi. Qaytadi: `markdown_path`,
    `blocks_json_path`, `blocks`, `synced: false`.
+   Matn kamida 80 belgi bo'lsin va vazifadagi mavzuni ochib bersin: sarlavha,
+   2–4 bo'lim, checklist yoki keyingi qadamlar. "Bu qoralama matni" kabi
+   to'ldiruvchi matn yozma — tool uni rad etadi.
 
 3. **API rejimi (token bor)**: haqiqiy so'rov.
 
@@ -26,5 +29,6 @@
 5. Dalil bilan yakunla: `python tools.py check_goal "<vazifa>" "{\"screenshot\":\"\"}"`
    va `VERDICT: PASS ...` — fayl yo'llari bilan.
 
-TAQIQLANGAN: token yo'qligida "Notion'ga yozildi" deyish; `id`/`url` to'qish.
+TAQIQLANGAN: token yo'qligida "Notion'ga yozildi" deyish; `id`/`url` to'qish;
+bo'sh yoki umumiy to'ldiruvchi matn bilan PASS olish.
 Lokal qoralamada hammaning oldida `synced: false` deb yoz.

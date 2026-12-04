@@ -22,6 +22,7 @@ import tempfile
 from collections import deque
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
+from urllib.parse import unquote
 
 LOGGER = logging.getLogger("conduit.tools")
 
@@ -73,6 +74,45 @@ def canonical_tool_name(name: str) -> Optional[str]:
     return TOOL_ALIASES.get(name.strip().lower())
 
 
+def _deliver_voice_artifact(result: dict) -> dict:
+    """Agent vazifasida yaratilgan WAV'ni workspace ichiga ko'chiradi.
+
+    Ovoz dvigateli standart holatda paket ichidagi `voice/output/` ga yozadi.
+    Agent esa o'z workspace'ida ishlaydi; natija yo'li workspace'dan tashqarida
+    qolsa, foydalanuvchi va keyingi tekshiruvlar uni topa olmaydi. Shu sababli
+    vazifa kontekstida (`CONDUIT_TASK_ID`) fayl workspace nusxasi bilan
+    qaytariladi. Manba fayl o'chirilmaydi.
+    """
+    if not isinstance(result, dict) or not result.get("success"):
+        return result
+    raw_path = str(result.get("wav_path") or "").strip()
+    if not raw_path or not os.environ.get("CONDUIT_TASK_ID", "").strip():
+        return result
+    source = os.path.abspath(raw_path)
+    if not os.path.isfile(source):
+        return result
+    workspace = os.path.abspath(
+        os.environ.get("CONDUIT_VOICE_OUTPUT_DIR", "").strip() or os.getcwd()
+    )
+    try:
+        inside = os.path.commonpath([source, workspace]) == workspace
+    except ValueError:
+        inside = False
+    if inside:
+        result["wav_path"] = os.path.relpath(source, workspace).replace("\\", "/")
+        return result
+    os.makedirs(workspace, exist_ok=True)
+    target = os.path.join(workspace, os.path.basename(source))
+    try:
+        shutil.copy2(source, target)
+    except OSError as exc:
+        result["delivery_warning"] = f"{type(exc).__name__}: {exc}"
+        return result
+    result["wav_source"] = source
+    result["wav_path"] = os.path.relpath(target, workspace).replace("\\", "/")
+    return result
+
+
 def _voice_tool(name: str, args: list):
     """Ovoz plaginini asl ildizdan yoki subagent workspace'idan topib chaqiradi."""
     candidates: list = []
@@ -93,7 +133,7 @@ def _voice_tool(name: str, args: list):
             if root not in sys.path:
                 sys.path.insert(0, root)
             from voice.tools_adapter import voice_tool as _dispatch
-            return _dispatch(name, args)
+            return _deliver_voice_artifact(_dispatch(name, args))
     return {
         "success": False,
         "tool": name,
@@ -229,7 +269,10 @@ def tool_screenshot(url: str, output_path: str = None) -> dict:
     `output_path` berilardi va papka yaratilardi: `example_screenshot.png`
     ichida haqiqiy fayl, ya'ni dalil yo'q edi.
     """
-    if not url or "localhost:3000" in url or "127.0.0.1:3000" in url:
+    is_self = "localhost:3000" in url or "127.0.0.1:3000" in url
+    # Inspector aynan shu dashboardni tekshirishi mumkin; boshqa agentlar uchun
+    # o'z dashboardini skrinshot qilish soxta "ishladim" daliliga aylanadi.
+    if not url or (is_self and os.environ.get("CONDUIT_AGENT") != "inspector"):
         return {
             "success": False,
             "tool": "screenshot",
@@ -618,6 +661,19 @@ def _task_started_at() -> Optional[float]:
     return _parse_timestamp(os.environ.get("CONDUIT_TASK_STARTED_AT"))
 
 
+def _local_file_path(value: object) -> str:
+    """`file:///E:/...` kabi dalil URL'ini mahalliy fayl yo'liga aylantiradi."""
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    if text.lower().startswith("file://"):
+        text = unquote(text[7:])
+        if re.match(r"^/[A-Za-z]:", text):
+            text = text[1:]
+        text = os.path.normpath(text.replace("/", os.sep))
+    return text
+
+
 def _fresh_evidence_issue(evidence: dict, screenshot_paths: list) -> Optional[str]:
     """Dalil joriy vazifa boshlanganidan keyin yaratilganini tekshiradi.
 
@@ -647,7 +703,11 @@ def _fresh_evidence_issue(evidence: dict, screenshot_paths: list) -> Optional[st
     if captured is not None and captured < started - 5:
         return "Dalil eski: yaratilgan vaqti joriy vazifa boshlanishidan oldin."
 
-    existing = [p for p in screenshot_paths if isinstance(p, str) and os.path.isfile(p)]
+    existing = []
+    for value in screenshot_paths:
+        local = _local_file_path(value)
+        if local and os.path.isfile(local):
+            existing.append(local)
     if existing:
         if marker_ns is not None:
             stale = [p for p in existing if os.stat(p).st_mtime_ns < marker_ns - 5_000_000_000]
@@ -830,7 +890,7 @@ def tool_check_goal(goal_text: str, evidence_json_str: str = "{}") -> dict:
     def _evidence_file_exists(path: object) -> bool:
         if not isinstance(path, str) or not path.strip():
             return False
-        p = path.strip()
+        p = _local_file_path(path)
         if p.startswith(("http://", "https://", "data:")):
             return True  # URL/data-URI — evaluator o'zi tekshiradi
         if os.path.isfile(p):
@@ -1086,6 +1146,77 @@ def tool_gen_image(prompt: str, width: int = 512, height: int = 512, style: str 
 
     img = Image.new("RGB", (width, height), background)
     draw = ImageDraw.Draw(img)
+
+    # "Tekstura/pattern/abstrakt" so'rovi uchun kub chizish noto'g'ri edi:
+    # painter vazifasi rangli naqsh kutadi. Bu tarmoq deterministik marble/noise
+    # pattern yaratadi va pastdagi standart kub yo'liga tushmaydi.
+    prompt_l = prompt.lower()
+    is_texture = any(
+        marker in prompt_l
+        for marker in ("tekstura", "texture", "pattern", "naqsh", "abstrakt", "abstract", "gradient", "plasma")
+    )
+    if is_texture:
+        import colorsys
+
+        first = colors[0]
+        if len(colors) > 1:
+            # Foydalanuvchi ikki rangni aniq so'ragan bo'lsa, ikkinchisini
+            # hurmat qilamiz; hue-shift faqat bitta rang berilganda ishlaydi.
+            second = colors[1]
+            if second == first:
+                hue, sat, val = colorsys.rgb_to_hsv(*(channel / 255.0 for channel in first))
+                second = tuple(int(channel * 255) for channel in colorsys.hsv_to_rgb((hue + 0.38) % 1.0, min(1.0, sat + 0.15), max(0.35, val)))
+        else:
+            hue, sat, val = colorsys.rgb_to_hsv(*(channel / 255.0 for channel in first))
+            second = tuple(int(channel * 255) for channel in colorsys.hsv_to_rgb((hue + 0.38) % 1.0, min(1.0, sat + 0.15), max(0.35, val)))
+        pixels = []
+        for y in range(height):
+            v = y / max(height - 1, 1)
+            for x in range(width):
+                u = x / max(width - 1, 1)
+                wave = (
+                    math.sin(9.0 * u + 2.4 * math.sin(6.5 * v))
+                    + math.sin(11.0 * v + 2.0 * math.sin(4.5 * u))
+                    + 0.55 * math.sin(17.0 * (u + v))
+                ) / 2.55
+                blend = max(0.0, min(1.0, 0.5 + 0.5 * wave))
+                grain = rng.randint(-14, 14)
+                pixels.append(tuple(
+                    max(0, min(255, int(first[i] * (1.0 - blend) + second[i] * blend) + grain))
+                    for i in range(3)
+                ))
+        img.putdata(pixels)
+        out_dir = output_path and os.path.dirname(output_path)
+        if not out_dir:
+            out_dir = _agent_out_dir(agent_id)
+        os.makedirs(out_dir, exist_ok=True)
+        fname = os.path.basename(output_path) if output_path else f"gen_{seed % 100000}.png"
+        if not fname.lower().endswith((".png", ".jpg")):
+            fname += ".png"
+        final_path = os.path.join(out_dir, fname)
+        img.save(final_path)
+        res = {
+            "success": True,
+            "tool": "gen_image",
+            "mode": "texture",
+            "prompt": prompt[:120],
+            "spec": spec,
+            "image_path": os.path.abspath(final_path),
+            "width": width,
+            "height": height,
+            "seed": seed % 100000,
+            "bytes": os.path.getsize(final_path),
+        }
+        try:
+            static_dir = get_static_screenshots_dir()
+            os.makedirs(static_dir, exist_ok=True)
+            dest = os.path.join(static_dir, f"painter_{fname}")
+            shutil.copyfile(final_path, dest)
+            shutil.copyfile(dest, os.path.join(static_dir, "latest.png"))
+            res["web_preview_url"] = f"/static/screenshots/painter_{fname}"
+        except Exception as exc:
+            LOGGER.debug("Painter preview nusxalanmadi: %s: %s", type(exc).__name__, exc)
+        return res
 
     def shade(color_tuple, factor):
         return tuple(max(0, min(255, int(c * factor))) for c in color_tuple)
@@ -1850,7 +1981,12 @@ def tool_anim_render(keyframes_json: str, duration: float = 2.0, output_path: st
     except Exception:
         return {"success": False, "tool": "anim_render", "error": "Keyframe JSON noto'g'ri"}
     if not isinstance(kfs, list) or not kfs:
-        kfs = [{"t": 0, "color": "#101828"}, {"t": 1, "color": "#38bdf8"}]
+        return {
+            "success": False,
+            "tool": "anim_render",
+            "error": "Keyframes bo'sh: animatsiya uchun kamida 2 ta keyframe bering "
+                     "(masalan obyekt/shakl, harakat va ranglar).",
+        }
 
     fps = int(fps) if fps and int(fps) > 0 else 12
     fps = min(max(fps, 4), 60)
@@ -1880,25 +2016,97 @@ def tool_anim_render(keyframes_json: str, duration: float = 2.0, output_path: st
         except Exception:
             return (16, 24, 40)
 
-    stops = sorted(((float(k.get("t", 0)) % 1.0 or 0.0, _parse_color(k.get("color"))) for k in kfs), key=lambda p: p[0])
-    for i in range(frames):
-        t = i / frames
-        # Keyframe'lar orasida interpolatsiya.
-        col = stops[0][1]
-        for (t0, c0), (t1, c1) in zip(stops, stops[1:] + [(1.0, stops[0][1])]):
-            if t0 <= t <= t1:
-                span = max(t1 - t0, 1e-6)
-                k = (t - t0) / span
-                col = tuple(int(c0[j] + (c1[j] - c0[j]) * k) for j in range(3))
+    def _state(item: dict) -> dict:
+        return {
+            "t": float(item.get("t", 0)) % 1.0,
+            "color": _parse_color(item.get("color")),
+            "x": min(max(float(item.get("x", 0.5)), 0.05), 0.95),
+            "y": min(max(float(item.get("y", 0.5)), 0.08), 0.92),
+            "r": min(max(float(item.get("r", 0.12)), 0.02), 0.35),
+            "shape": str(item.get("shape") or "circle").lower(),
+        }
+
+    states = sorted((_state(item) for item in kfs if isinstance(item, dict)), key=lambda s: s["t"])
+    if not states:
+        return {"success": False, "tool": "anim_render", "error": "Keyframe'larda obyekt holati yo'q."}
+    explicit_motion = any("x" in item or "y" in item for item in kfs if isinstance(item, dict))
+
+    def _sample(t: float) -> dict:
+        prev = states[-1]
+        nxt = states[0]
+        for first, second in zip(states, states[1:] + [states[0]]):
+            if first["t"] <= t <= second["t"] or (first is states[-1] and t >= first["t"]):
+                prev, nxt = first, second
                 break
-        img = Image.new("RGB", (W, H), col)
-        d = ImageDraw.Draw(img)
-        # Keyframe vaqtlarida belgi chizamiz.
-        for idx, (kt, _) in enumerate(stops):
-            x = int(W * kt)
-            d.ellipse([x - 6, H // 2 - 6, x + 6, H // 2 + 6], fill=(255, 255, 255))
-        # Vaqt chizig'i.
-        d.line([(0, H - 20), (int(W * t), H - 20)], fill=(255, 255, 255), width=4)
+        span = (nxt["t"] - prev["t"]) % 1.0 or 1.0
+        k = ((t - prev["t"]) % 1.0) / span
+        return {
+            "color": tuple(int(prev["color"][j] + (nxt["color"][j] - prev["color"][j]) * k) for j in range(3)),
+            "x": prev["x"] + (nxt["x"] - prev["x"]) * k,
+            "y": prev["y"] + (nxt["y"] - prev["y"]) * k,
+            "r": prev["r"] + (nxt["r"] - prev["r"]) * k,
+            "shape": prev["shape"],
+        }
+
+    def _star_points(cx, cy, outer, inner, spikes=5, rotation=-math.pi / 2):
+        points = []
+        for index in range(spikes * 2):
+            radius = outer if index % 2 == 0 else inner
+            angle = rotation + math.pi * index / spikes
+            points.append((cx + radius * math.cos(angle), cy + radius * math.sin(angle)))
+        return points
+
+    star_rng = random.Random(1337)
+    stars = [(star_rng.random(), star_rng.random(), star_rng.randint(1, 3)) for _ in range(70)]
+    for i in range(frames):
+        t = i / max(frames - 1, 1)
+        state = _sample(t)
+        col = state["color"]
+        # Orqa fon: rangdan qoraroq gradient (tekis rangdan ko'ra jonliroq).
+        top = tuple(max(0, int(channel * 0.22)) for channel in col)
+        bottom = tuple(max(0, int(channel * 0.55)) for channel in col)
+        column = Image.new("RGB", (1, H))
+        cpx = column.load()
+        for y in range(H):
+            k = y / max(H - 1, 1)
+            cpx[0, y] = tuple(int(top[j] + (bottom[j] - top[j]) * k) for j in range(3))
+        img = column.resize((W, H))
+        d = ImageDraw.Draw(img, "RGBA")
+        for sx, sy, sr in stars:
+            alpha = 90 + int(80 * (0.5 + 0.5 * math.sin(t * 6.28 + sx * 9)))
+            d.ellipse([sx * W - sr, sy * H - sr, sx * W + sr, sy * H + sr],
+                      fill=(255, 255, 255, max(25, min(190, alpha))))
+        if not explicit_motion:
+            state["x"] = 0.5 + 0.30 * math.sin(t * 2.0 * math.pi)
+            state["y"] = 0.50 + 0.22 * math.sin(t * 4.0 * math.pi)
+        # Harakat izi.
+        for back in range(1, 9):
+            past = max(0.0, t - back * 0.012)
+            trail = _sample(past)
+            if not explicit_motion:
+                trail["x"] = 0.5 + 0.30 * math.sin(past * 2.0 * math.pi)
+                trail["y"] = 0.50 + 0.22 * math.sin(past * 4.0 * math.pi)
+            alpha = max(12, 150 - back * 17)
+            radius = max(2, int(trail["r"] * min(W, H) * (1.0 - back * 0.07)))
+            d.ellipse([trail["x"] * W - radius, trail["y"] * H - radius,
+                       trail["x"] * W + radius, trail["y"] * H + radius],
+                      fill=tuple(trail["color"]) + (alpha,))
+        radius = int(state["r"] * min(W, H))
+        cx, cy = int(state["x"] * W), int(state["y"] * H)
+        if state["shape"] in ("square", "rect", "box"):
+            d.rectangle([cx - radius, cy - radius, cx + radius, cy + radius],
+                        fill=tuple(col) + (245,), outline=(255, 255, 255, 230), width=max(2, radius // 12))
+        elif state["shape"] in ("star", "yulduz"):
+            points = _star_points(cx, cy, radius, radius * 0.45, 5, rotation=-math.pi / 2 + t * math.pi)
+            d.polygon(points, fill=tuple(col) + (245,), outline=(255, 255, 255, 230))
+        else:
+            for step in range(6, 0, -1):
+                rr = max(2, int(radius * step / 6))
+                tone = 0.55 + 0.45 * (6 - step) / 6
+                d.ellipse([cx - rr, cy - rr, cx + rr, cy + rr],
+                          fill=tuple(min(255, int(channel * tone)) for channel in col) + (245,))
+            d.ellipse([cx - radius, cy - radius, cx + radius, cy + radius],
+                      outline=(255, 255, 255, 220), width=max(2, radius // 14))
         img.save(os.path.join(frames_dir, f"a_{i:05d}.png"))
 
     out_name = os.path.basename(output_path) if output_path else "animation.gif"
@@ -2160,9 +2368,26 @@ def tool_notion_draft(title: str, body: str, agent_id: str = "notion") -> dict:
     `synced: false` — hech qachon "Notion'ga yozildi" deb da'vo qilinmaydi.
     """
     text = (body or "").strip()
+    # LLM ba'zan matnni bitta satrda `\n` literal bilan yuboradi. Uni
+    # haqiqiy satr ko'chirishga aylantirmasak, Markdown sarlavhalari
+    # ko'rinmaydi va qoralama o'qib bo'lmaydi.
+    text = text.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\t", "\t")
+    raw_lines = text.splitlines()
+    first_line = raw_lines[0].strip() if raw_lines else ""
+    first_plain = re.sub(r"^#{1,6}\s*", "", first_line).strip()
+    heading = (title or first_plain or "Conduit qoralamasi").strip()[:120]
+    # LLM ko'pincha sarlavhani ham body ichida qaytaradi. Markdown faylda
+    # `# Sarlavha` ikki marta chiqmasligi uchun takroriy birinchi qatorni olib tashlaymiz.
+    if first_line.startswith("#") and re.match(r"^#{1,6}\s+", first_line):
+        if re.sub(r"\s+", " ", first_plain).casefold() == re.sub(r"\s+", " ", heading).casefold():
+            text = "\n".join(raw_lines[1:]).lstrip()
     if not text:
         return {"success": False, "tool": "notion_draft", "error": "Qoralama matni bo'sh"}
-    heading = (title or text.splitlines()[0] or "Conduit qoralamasi").strip()[:120]
+    if len(text) < 20:
+        return {"success": False, "tool": "notion_draft", "error": "Qoralama juda qisqa — mazmunli matn bering"}
+    if "bu qoralama matni" in text.lower() or ("## bo'lim" in text.lower() and len(text) < 120):
+        return {"success": False, "tool": "notion_draft",
+                "error": "Shablon/bo'sh qoralama rad etildi — haqiqiy mazmun yozing"}
     blocks = _notion_draft_blocks(text)
     md_lines = [
         f"# {heading}",

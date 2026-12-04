@@ -12,12 +12,23 @@ Bajarish qadamlari:
 3. `success: true` va `bytes > 0` bo'lsa — rasm haqiqatan yaratilgan.
 4. `success: false` bo'lsa, `error` maydonini o'qi va sababini tuzat
    (masalan tavsif bo'sh bo'lsa — to'ldir; PIL yo'q bo'lsa — xato deb qayd et).
-5. Natijani **o'zing** qayta tekshir: fayl mavjudmi va hajmi noldan katta emasmi.
+5. Natijani **o'zing** qayta tekshir: fayl mavjudmi, hajmi noldan katta emasmi,
+   o'lchami vazifaga mosmi va rasmda bir nechta rang bormi.
 
-Misol to'liq tsikl:
+6. Tekstura/pattern so'rovida `mode: "texture"` qaytadi. Bu holda natija butun
+   kadrli naqsh bo'ladi; kub yoki bitta shakl chiqsa — parametrlarni tekshir va
+   qayta urin. "Rasm tayyor" deyishdan oldin PNG'ni ochib ko'r.
+
+Misol to'liq tsikl (obyekt):
 
 ```bash
 python tools.py gen_image "qizil kub, 1 ta" 512 512
+```
+
+Misol to'liq tsikl (tekstura):
+
+```bash
+python tools.py gen_image "rangli abstrakt tekstura pattern, ko'k-yashil gradient" 512 512
 ```
 
 Chiqish:

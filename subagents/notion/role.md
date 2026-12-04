@@ -23,5 +23,9 @@ Notion hujjatlari: sahifa matni, bloklar, topshiriq ro'yxatlari. Ikki rejim:
 
 ## Sifat talablari
 - Token yo'q bo'lsa ham ish to'xtamaydi: `notion_api draft "<sarlavha>" "<matn>"`.
+- Matn kamida 80 belgi bo'lsin va mazmunli bo'lsin: sarlavha, 2–4 bo'lim,
+  checklist yoki keyingi qadamlar. "Bu qoralama matni", "## Bo'lim", "bir/ikki"
+  kabi to'ldiruvchi matn rad etiladi.
+- Matn vazifadagi mavzuga mos bo'lsin; umumiy shablon emas, aniq mazmun yoz.
 - Natijada `markdown_path` va `blocks_json_path` haqiqiy fayllar bo'lishi shart.
 - `synced` qiymatini aynan takrorla — `false` bo'lsa "yuborildi" dema.

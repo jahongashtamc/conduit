@@ -494,6 +494,7 @@ def build_blender_headless_script(
     script_code: str,
     output_path: Optional[str] = None,
     quality: Optional[str] = None,
+    profile_override: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Agent bpy skriptini yagona, barqaror headless render wrapperiga o'raydi.
 
@@ -504,7 +505,7 @@ def build_blender_headless_script(
     3. Kamera yoki chiroq bo'lmasa, minimal studiya kamerasini qo'shadi —
        bo'sh/qora render o'rniga ko'rinadigan artefakt beradi.
     """
-    profile = _blender_quality_profile(quality)
+    profile = profile_override or _blender_quality_profile(quality)
     target = os.path.abspath(output_path or "render_snapshot.png")
     samples = int(profile["samples"])
     min_dim = int(profile["min_dimension"])
@@ -1098,50 +1099,81 @@ def execute_blender_headless(
     script_path = os.path.join(ws_sculptor, "generate_model.py")
     output_render_path = os.path.join(ws_sculptor, output_filename)
 
-    headless_script = build_blender_headless_script(script_code, output_render_path, profile["name"])
-    with open(script_path, "w", encoding="utf-8") as f:
-        f.write(headless_script)
-
     blender_exe = find_app_executable("blender")
     start_t = time.time()
     render_meta: Dict[str, Any] = {"quality": profile["name"], "engine": profile["engine"], "samples": profile["samples"]}
+    fallback_profile: Dict[str, Any] = {
+        "name": "preview-fallback",
+        "engine": "CYCLES",
+        "samples": max(8, min(24, int(profile["samples"]))),
+        "min_dimension": 1280,
+    }
+    attempt_profiles = [profile]
+    # EEVEE ba'zi Windows/GPU drayverlarida `--background` rejimida GPU
+    # kontekstini yaratishda crash bo'ladi. Bunday holatda bir marta Cycles
+    # CPU bilan qayta urinamiz; foydalanuvchi "render artefakti yo'q" degan
+    # tushunarsiz xato o'rniga haqiqiy rasm oladi.
+    if profile["name"] == "preview":
+        attempt_profiles.append(fallback_profile)
 
+    is_success = False
+    out_log = ""
+    dur = 0.0
     if blender_exe and os.path.exists(blender_exe):
-        try:
-            cmd = [
-                blender_exe,
-                "--background",
-                "--python-exit-code", "1",
-                "--python", script_path,
-            ]
-            proc = subprocess.run(
-                cmd,
-                cwd=ws_sculptor,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=360 if profile["name"] == "final" else 240,
+        for attempt_index, attempt_profile in enumerate(attempt_profiles):
+            headless_script = build_blender_headless_script(
+                script_code, output_render_path, profile_override=attempt_profile,
             )
-            dur = round(time.time() - start_t, 2)
-            is_success = proc.returncode == 0
-            out_log = proc.stdout
-            meta_match = re.search(r"NEXUS_RENDER_META (\{[^\n]*\})", proc.stdout)
-            if meta_match:
-                try:
-                    render_meta.update(json.loads(meta_match.group(1)))
-                except json.JSONDecodeError as exc:
-                    LOGGER.warning("Render meta o'qilmadi: %s", exc)
-            if render_meta.get("script_error"):
+            with open(script_path, "w", encoding="utf-8") as f:
+                f.write(headless_script)
+            render_meta = {
+                "quality": attempt_profile["name"],
+                "engine": attempt_profile["engine"],
+                "samples": attempt_profile["samples"],
+            }
+            if attempt_index:
+                render_meta["fallback"] = "cycles_cpu"
+            try:
+                cmd = [
+                    blender_exe,
+                    "--background",
+                    "--python-exit-code", "1",
+                    "--python", script_path,
+                ]
+                proc = subprocess.run(
+                    cmd,
+                    cwd=ws_sculptor,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=360 if attempt_profile["name"] == "final" else 240,
+                )
+                dur = round(time.time() - start_t, 2)
+                is_success = proc.returncode == 0
+                out_log += ("\n--- Cycles CPU fallback ---\n" if attempt_index else "") + (proc.stdout or "")
+                meta_match = re.search(r"NEXUS_RENDER_META (\{[^\n]*\})", proc.stdout or "")
+                if meta_match:
+                    try:
+                        render_meta.update(json.loads(meta_match.group(1)))
+                    except json.JSONDecodeError as exc:
+                        LOGGER.warning("Render meta o'qilmadi: %s", exc)
+                if render_meta.get("script_error"):
+                    is_success = False
+                    out_log += f"\nSkript xatosi: {render_meta['script_error']}"
+                if not render_meta.get("render_ok", False):
+                    is_success = False
+                    out_log += "\nBlender render bajarilmadi."
+                if is_success:
+                    break
+                LOGGER.warning(
+                    "Blender %s render muvaffaqiyatsiz (urinish %d/%d); keyingi profil sinaladi",
+                    attempt_profile["name"], attempt_index + 1, len(attempt_profiles),
+                )
+            except Exception as e:
                 is_success = False
-                out_log += f"\nSkript xatosi: {render_meta['script_error']}"
-            if not render_meta.get("render_ok", False):
-                is_success = False
-                out_log += "\nBlender render bajarilmadi."
-        except Exception as e:
-            is_success = False
-            out_log = str(e)
-            dur = round(time.time() - start_t, 2)
+                out_log += f"\nBlender istisnosi: {e}"
+                dur = round(time.time() - start_t, 2)
     else:
         # Fallback simulation renderer (Blender o'rnatilmagan muhitlar uchun).
         shape = "sphere" if "sphere" in script_code.lower() else "cube"

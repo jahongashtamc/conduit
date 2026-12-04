@@ -324,3 +324,20 @@ Batafsil: `DEBUG.md` 17-bo'lim.
 
 `inst_figma` va `designer` endi token talab qilmaydi; preview PNG evidence'ga
 majburiy nusxalanadi. Batafsil: `DEBUG.md` 18-bo'lim.
+
+## 19. 2026-12-04 — voice natijasini workspace'ga yetkazish
+
+| Tekshiruv | Haqiqiy natija |
+|---|---|
+| Target testlar (`test_voice_artifact_delivery.py`) | 3 passed, 1.38s |
+| `conduit demo voice` | PASS 61s; `task_33e65115` |
+| Workspace WAV | `workspaces/voice/voice_6be79104168c.wav`, 108,588 B |
+| Evidence nusxasi | `evidence/task_33e65115/audio.wav`, 108,588 B, sha256 `8c0c2751e3ce...` |
+| Audio tekshiruvi | 16 kHz, 3.392 s, `audio_healthy: true`, `issues: []` |
+| Voice suite | 68 passed, 16.78s |
+| Backend to'liq (55 modul) | 55/55 yashil, 350.0s |
+| Backend / frontend | `:8000` 200 `status:ok`; `:3000` 200, 50,753 B |
+| Visual smoke | Sahifa ochildi, console error yo'q, engine tanlash oynasi ko'rindi |
+
+Ovoz fayli endi vazifa workspace'ida ham, o'zgarmas evidence papkasida ham
+mavjud. Batafsil: `DEBUG.md` 19-bo'lim.

@@ -13,3 +13,9 @@ After Effects va harakatli grafika modullari uchun animatsiya skriptlari, keyfra
 - `screenshot`
 - `run_process`
 - `get_logs`
+
+## Sifat talablari
+- Keyframe'lar bo'sh bo'lmasin: kamida 3 ta nuqta, har birida `t`, `x`, `y`, `color`.
+- Harakat butun kadr bo'ylab ko'rinadigan bo'lsin; bitta markaziy nuqta yoki faqat rang o'tishi yetarli emas.
+- Natija GIF/MP4: kamida 8 kadr, 200x120 dan katta, 0.5 soniyadan uzun.
+- Bo'sh keyframe bilan `anim_render` xato qaytaradi — uni to'ldirib qayta urin, "tayyor" dema.

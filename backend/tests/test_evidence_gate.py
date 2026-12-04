@@ -233,6 +233,161 @@ def test_inst_figma_without_preview_is_not_pass(tmp_path):
     assert "skrinshot" in result["evidence"]
 
 
+def _text(path, body):
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+def _gif(path):
+    frames = [Image.new("RGB", (200, 120), (i * 25 % 255, 40, 180)) for i in range(8)]
+    frames[0].save(path, save_all=True, append_images=frames[1:], duration=80, loop=0)
+    return path
+
+
+def test_painter_text_only_pass_is_rejected(tmp_path):
+    """Painter matn bilan PASS ololmasin: haqiqiy rasm majburiy."""
+    ws = tmp_path / "painter"
+    ws.mkdir()
+    evidence_gate.mark_task_start("task_painter_01", str(ws))
+    result = evidence_gate.finalize_task(
+        "task_painter_01", "PASS", {"evidence": "Rangli tekstura tayyor"},
+        "Rangli tekstura pattern yarat", str(ws),
+    )
+    assert result["status"] == "NEEDS_INSPECTION", result
+    assert "rasm" in result["evidence"]
+
+
+def test_painter_image_is_copied_into_evidence(tmp_path):
+    ws = tmp_path / "painter"
+    ws.mkdir()
+    image = _png(ws / "texture.png", 512, 512)
+    evidence_gate.mark_task_start("task_painter_02", str(ws))
+    result = evidence_gate.finalize_task(
+        "task_painter_02", "PASS",
+        {"image": str(image), "evidence": "ko'k-yashil tekstura"},
+        "Rangli tekstura pattern yarat", str(ws),
+    )
+    assert result["status"] == "PASS", result
+    dest = ws / "evidence" / "task_painter_02"
+    assert (dest / "image.png").is_file()
+
+
+def test_inst_image_empty_screenshot_uses_copied_image(tmp_path):
+    """Bo'sh `screenshot` maydoni haqiqiy rasmni bloklamasin."""
+    ws = tmp_path / "inst_image"
+    ws.mkdir()
+    image = _png(ws / "gen.png", 640, 480)
+    evidence_gate.mark_task_start("task_inst_image_01", str(ws))
+    result = evidence_gate.finalize_task(
+        "task_inst_image_01", "PASS",
+        {"image": str(image), "screenshot": "", "evidence": "qizil doira"},
+        "640x480 png rasm yarat: qizil doira", str(ws),
+    )
+    assert result["status"] == "PASS", result
+    assert (ws / "evidence" / "task_inst_image_01" / "image.png").is_file()
+
+
+def test_animator_requires_real_animation(tmp_path):
+    ws = tmp_path / "animator"
+    ws.mkdir()
+    evidence_gate.mark_task_start("task_anim_01", str(ws))
+    result = evidence_gate.finalize_task(
+        "task_anim_01", "PASS", {"evidence": "Animatsiya tayyor"},
+        "Harakatlanuvchi obyekt animatsiyasi", str(ws),
+    )
+    assert result["status"] == "NEEDS_INSPECTION", result
+    assert "GIF/MP4" in result["evidence"]
+
+    evidence_gate.mark_task_start("task_anim_02", str(ws))
+    gif = _gif(ws / "animation.gif")
+    result = evidence_gate.finalize_task(
+        "task_anim_02", "PASS",
+        {"animation": str(gif), "evidence": "8 kadrli animatsiya"},
+        "Harakatlanuvchi obyekt animatsiyasi", str(ws),
+    )
+    assert result["status"] == "PASS", result
+    assert (ws / "evidence" / "task_anim_02" / "animation.gif").is_file()
+
+
+def test_notion_filler_is_rejected_and_real_draft_copied(tmp_path):
+    ws = tmp_path / "notion"
+    ws.mkdir()
+    blocks = _text(ws / "blocks.json", '{"blocks": [{"type": "paragraph"}]}')
+    filler = _text(ws / "filler.md", "Bu qoralama matni.\n## Bo'lim\n- bir\n- ikki")
+    evidence_gate.mark_task_start("task_notion_01", str(ws))
+    result = evidence_gate.finalize_task(
+        "task_notion_01", "PASS",
+        {"draft": str(filler), "blocks": str(blocks), "evidence": "qoralama"},
+        "Loyiha rejasi qoralamasi", str(ws),
+    )
+    assert result["status"] == "NEEDS_INSPECTION", result
+
+    evidence_gate.mark_task_start("task_notion_02", str(ws))
+    draft = _text(
+        ws / "draft.md",
+        "Loyiha rejasi\n\nMaqsad: Conduit subagentlarini sifatli natijalar berishga o'rgatish.\n\n"
+        "## Bosqichlar\n1. Dalil darvozasini kuchaytirish.\n2. Natijalarni tekshirish.\n\n"
+        "## Keyingi qadam\n- [ ] Testlarni yashil qilish\n- [ ] E2E tekshiruv",
+    )
+    blocks = _text(ws / "blocks2.json", '{"blocks": [{"type": "paragraph"}]}')
+    result = evidence_gate.finalize_task(
+        "task_notion_02", "PASS",
+        {"draft": str(draft), "blocks": str(blocks), "evidence": "mazmunli qoralama"},
+        "Loyiha rejasi qoralamasi", str(ws),
+    )
+    assert result["status"] == "PASS", result
+    assert (ws / "evidence" / "task_notion_02" / "draft.md").is_file()
+    assert (ws / "evidence" / "task_notion_02" / "blocks.json").is_file()
+
+
+def test_sentinel_requires_security_report(tmp_path):
+    ws = tmp_path / "sentinel"
+    ws.mkdir()
+    evidence_gate.mark_task_start("task_sentinel_01", str(ws))
+    result = evidence_gate.finalize_task(
+        "task_sentinel_01", "PASS", {"evidence": "Skan yakunlandi"},
+        "Xavfsizlik skanini o'tkaz", str(ws),
+    )
+    assert result["status"] == "NEEDS_INSPECTION", result
+
+    evidence_gate.mark_task_start("task_sentinel_02", str(ws))
+    report = _text(
+        ws / "security_scan_report.json",
+        '{"files_scanned": 12, "score": 91, "findings": []}',
+    )
+    result = evidence_gate.finalize_task(
+        "task_sentinel_02", "PASS",
+        {"report": str(report), "evidence": "12 fayl skanlandi"},
+        "Xavfsizlik skanini o'tkaz", str(ws),
+    )
+    assert result["status"] == "PASS", result
+    copied = ws / "evidence" / "task_sentinel_02" / "security_scan.json"
+    assert copied.is_file()
+    assert json.loads(copied.read_text(encoding="utf-8"))["files_scanned"] == 12
+
+
+def test_inspector_nested_capture_is_found_and_copied(tmp_path):
+    ws = tmp_path / "inspector"
+    capture_dir = ws / ".agent-studio" / "captures"
+    capture_dir.mkdir(parents=True)
+    evidence_gate.mark_task_start("task_inspector_01", str(ws))
+    capture = _png(capture_dir / "screenshot_123.png", 1280, 720)
+    report = ws / "inspector_report.md"
+    report.write_text(
+        "Tekshiruv: backend health 200, frontend 200, konsol xatosi yo'q. "
+        "Topilma: sahifa sarlavhasi to'g'ri. Keyingi qadam: vizual testni davom ettirish.",
+        encoding="utf-8",
+    )
+    result = evidence_gate.finalize_task(
+        "task_inspector_01", "PASS",
+        {"report": str(report), "evidence": f"UI skrinshot {capture.name}"},
+        "Frontend UI tekshiruvi", str(ws),
+    )
+    assert result["status"] == "PASS", result
+    assert (ws / "evidence" / "task_inspector_01" / "render.png").is_file()
+    assert (ws / "evidence" / "task_inspector_01" / "report.md").is_file()
+
+
 def test_audit_summary_classifies_without_rewriting():
     """Audit faqat hisobot beradi: tekshirilgan, eski hodisa va noma'lum yozuvlar."""
     import importlib.util

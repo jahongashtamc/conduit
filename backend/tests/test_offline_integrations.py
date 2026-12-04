@@ -41,6 +41,33 @@ def test_notion_draft_writes_real_files(no_tokens, tmp_path, monkeypatch):
     assert any(b["type"] == "bulleted_list_item" for b in payload["children"])
 
 
+def test_notion_draft_normalizes_literal_newlines(no_tokens, tmp_path, monkeypatch):
+    monkeypatch.setattr(tools, "_agent_out_dir", lambda agent: str(tmp_path))
+    body = (
+        "Sprint maqsadi: autentifikatsiyani yakunlash va API tezligini oshirish."
+        "\\n## Vazifalar\\n- OAuth oqimini yozish\\n- Kesh qatlamini qo'shish"
+        "\\n## Keyingi qadam\\n- Testlarni yashil qilish"
+    )
+    res = tools.tool_notion_api("draft", body, title="Sprint 12")
+    assert res["success"] is True
+    markdown = open(res["markdown_path"], encoding="utf-8").read()
+    assert "\\n## Vazifalar" not in markdown
+    assert "\n## Vazifalar" in markdown
+    assert "\n- OAuth oqimini yozish" in markdown
+
+
+def test_notion_draft_does_not_repeat_title_heading(no_tokens, tmp_path, monkeypatch):
+    monkeypatch.setattr(tools, "_agent_out_dir", lambda agent: str(tmp_path))
+    body = (
+        "# Sprint rejasi\n\n## Maqsad\n"
+        "- Autentifikatsiyani yakunlash\n- API tezligini oshirish"
+    )
+    res = tools.tool_notion_api("draft", body, title="Sprint rejasi")
+    assert res["success"] is True
+    markdown = open(res["markdown_path"], encoding="utf-8").read()
+    assert markdown.count("# Sprint rejasi") == 1, markdown
+
+
 def test_notion_draft_rejects_empty_body(no_tokens, tmp_path, monkeypatch):
     monkeypatch.setattr(tools, "_agent_out_dir", lambda agent: str(tmp_path))
     res = tools.tool_notion_api("draft", "   ", title="Bo'sh")

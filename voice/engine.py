@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -74,7 +75,12 @@ class VoiceEngine:
 
     def __init__(self, output_dir: str | Path | None = None,
                  allowed_root: str | Path | Iterable[str | Path] | None = None) -> None:
-        self.output_dir = Path(output_dir) if output_dir else PACKAGE_DIR / "output"
+        env_out = os.environ.get("CONDUIT_VOICE_OUTPUT_DIR", "").strip()
+        self.output_dir = (
+            Path(output_dir) if output_dir
+            else Path(env_out) if env_out
+            else PACKAGE_DIR / "output"
+        )
         # `allowed_root` — `safe_path` chegarasi (ixtiyoriy). Standart holatda
         # uy papkasi VA paket papkasi (loyiha). Ikkinchisi shart: loyiha uy
         # papkasidan tashqarida (masalan, E:/D: diskda) o'rnatilganda standart
@@ -84,7 +90,10 @@ class VoiceEngine:
         # ikkalasidan tashqarida va `safe_path` uni to'g'ri rad etadi — bu
         # xavfsizlik chegarasi, nuqson emas (CI run 46019392258).
         if allowed_root is None:
-            self.allowed_root: str | Path | Iterable[str | Path] = (Path.home(), PACKAGE_DIR)
+            roots: list[Path] = [Path.home(), PACKAGE_DIR]
+            if env_out:
+                roots.append(Path(env_out))
+            self.allowed_root: str | Path | Iterable[str | Path] = tuple(roots)
         else:
             self.allowed_root = allowed_root
         self._onnx: dict[str, OnnxTTS] = {
@@ -304,4 +313,3 @@ class VoiceEngine:
         """AI agent ketma-ket yuborgan matn bo'laklarini ovozga aylantiradi."""
         for chunk in chunks:
             yield from self.stream(chunk, category, language, chunk_ms)
-

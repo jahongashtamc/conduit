@@ -18,3 +18,5 @@ Yakunlandi: 2026-12-03. `gate.py verify` OK (faqat PROGRESS ogohlantirishi bor e
 - [x] Qadam 7: Figma tokenisiz lokal SVG/JSON/HTML/PNG, real preview, evidence majburiy, rang regressiyasi; E2E `task_ede85a82`, `task_495500f4`.
 - [x] Qadam 7 hujjatlari: DEBUG 18, TEST 18, rollar/inner, testlar.
 - [x] Qadam 7 yakuniy: to'liq backend 54/54 (324.5s), `gate.py scan` yangilandi, `gate.py approve` + `check` OK.
+- [x] Qadam 8: voice WAV workspace'ga nusxalanadi (`_deliver_voice_artifact`), 3 regression test; `conduit demo voice` PASS 61s (`task_33e65115`), workspace va evidence audio 108,588 B, sha256 mos.
+- [x] Qadam 8 yakuniy: to'liq backend 55/55 (350.0s), voice 68 (16.78s), backend :8000 va frontend :3000 HTTP 200, `gate.py scan` + `gate.py verify` OK.

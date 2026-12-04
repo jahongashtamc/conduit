@@ -32,6 +32,12 @@ Conduit Studio yaratgan dasturiy ta'minot, API, kod bazasi va komponentlarni xav
 - Nishon ko'rsatilmagan bo'lsa — **loyiha ildizi** tekshiriladi (standart xatti-harakat).
 - Tekshiruv natijasi taxmin emas: har bir topilma `fayl:qator` bilan ko'rsatiladi.
 
+## Sifat talablari
+- `security_scan` natijasini `security_scan_report.json` sifatida saqla.
+- Hisobotda `files_scanned`, `counts`, `score`, `findings` va qayta tekshirilgan
+  topilmalar bo'lsin.
+- Skan o'tkazmasdan yoki hisobot faylisiz PASS berma.
+
 ## Ruxsat etilgan toollar
 - `security_scan`
 - `run_process`

@@ -677,3 +677,8 @@ git'da yo'q — endi yuklash vositasi bor); `/ws/task` frontend'da ishlatilmaydi
 - Tokenisiz rejim endi haqiqiy ko'p-ekranli dizayn beradi: SVG + JSON + HTML + PNG; `synced:false` (Figma cloudga yozilmaydi, SVG import qilinadi).
 - `_figma_render_preview` Playwright'ni ThreadPoolExecutor ichida ishlatadi; bitta so'ralgan aksent rang saqlanadi.
 - Tekshiruv: login `task_ede85a82` 2.39s, designer `task_495500f4` 47.08s, backend 54/54 (324.5s), frontend lint 0.
+
+## 2026-12-04: voice natijasi workspace'da
+- `tools.py::_voice_tool` natijani `_deliver_voice_artifact` orqali o'tkazadi; `CONDUIT_TASK_ID` bo'lsa WAV workspace ildiziga nusxalanadi, manba saqlanadi.
+- `conduit demo voice` PASS 61s (`task_33e65115`): workspace WAV 108,588 B + evidence audio, sha256 mos.
+- Tekshiruv: 3 yangi test, backend 55/55 (350.0s), voice 68, backend :8000 va frontend :3000 HTTP 200.

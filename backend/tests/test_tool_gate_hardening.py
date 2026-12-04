@@ -83,6 +83,18 @@ def test_check_goal_rejects_stale_artifact(monkeypatch, tmp_path):
     assert "eski" in res["issues"][0].lower()
 
 
+def test_check_goal_accepts_existing_file_url_as_fresh_evidence(monkeypatch, tmp_path):
+    monkeypatch.delenv("CONDUIT_TASK_STARTED_AT", raising=False)
+    shot = tmp_path / "screenshot.png"
+    shot.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 4096)
+    res = tools.tool_check_goal(
+        "Frontend sahifasini tekshir",
+        json.dumps({"screenshot": shot.as_uri()}),
+    )
+    assert res["verdict"] == "PASS", res
+    assert res["issues"] == []
+
+
 def test_evidence_validator_requires_artifact_not_keywords(tmp_path):
     ok, reason = cli_runner.validate_evidence_against_goal(
         "Blender'da 3D kub model yarat", "sculptor", "render model scene", ""

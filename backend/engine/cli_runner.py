@@ -727,6 +727,10 @@ async def run_cli_subprocess(
                 "CONDUIT_PROJECT_ROOT": os.path.abspath(
                     os.path.join(os.path.dirname(__file__), "..", "..")
                 ),
+                # Ovoz plagini standart `voice/output/` o'rniga agent
+                # workspace'iga yozadi: aks holda WAV dalili workspace
+                # tashqarisida qolib, gate uni topa olmaydi.
+                "CONDUIT_VOICE_OUTPUT_DIR": ws_dir,
             })
             if engine_meta.get("isolated_home"):
                 extra_env.update(agent_env.isolated_home(True))
@@ -1506,10 +1510,14 @@ async def run_agent_loop(
                         model_type, op_call = kind, call
                         break
                 model_title = f"{model_type}_3d_model"
+                model_glb = os.path.join(tools._agent_out_dir(inst), f"{model_title}.glb")
                 bpy_code = (
                     f"import bpy\n"
+                    f"bpy.ops.object.select_all(action='SELECT')\n"
+                    f"bpy.ops.object.delete(use_global=False)\n"
                     f"bpy.ops.mesh.{op_call}\n"
                     f"bpy.context.object.name = '{model_title}'\n"
+                    f"bpy.ops.export_scene.gltf(filepath={model_glb!r}, export_format='GLB')\n"
                 )
                 database.add_log(task_id, inst, "INFO", f"Doer blender_headless_exec bilan headless render qilmoqda ({model_type})...")
                 shot_res = tools.tool_blender_headless(bpy_code, model_name=model_title, agent_id=inst)
@@ -1591,19 +1599,33 @@ async def run_agent_loop(
                             )
                     else:
                         database.add_log(task_id, inst, "INFO", f"Doer interact_web bilan sahifani ochmoqda: {target_url}")
+                        # Skrinshot faqat "skrinshot ol" deyilganda emas, har
+                        # qanday inst_web tekshiruvida ham dalil bo'lishi shart:
+                        # aks holda gate "haqiqiy skrinshot topilmadi" deb
+                        # haqli ravishda NEEDS_INSPECTION beradi.
+                        out_dir = tools._agent_out_dir(inst)
+                        os.makedirs(out_dir, exist_ok=True)
+                        shot_file = os.path.join(
+                            out_dir, f"screenshot_{int(time.time() * 1000)}.png"
+                        )
+                        shot = tools.tool_screenshot(target_url, shot_file)
+                        shot_ok = bool(shot.get("success"))
                         page = tools.tool_interact_web(target_url)
-                        inst_ok = bool(page.get("success"))
-                        # `interact_web` `output` maydonini qaytarmaydi (uning
-                        # natijasi console_errors/network_failures). Avval
-                        # `page.get('output', ...)` o'qilardi — dalil DOIM bo'sh
-                        # chiqardi va baribir PASS bo'lardi.
-                        errs = page.get("console_errors") or []
-                        fails = page.get("network_failures") or []
+                        page_ok = bool(page.get("success"))
+                        inst_ok = shot_ok and page_ok
                         doer_out_summary = (
-                            f"Amal: tools.py interact_web\nURL: {target_url}\n"
-                            f"Konsol xatolari: {len(errs)}\nTarmoq xatolari: {len(fails)}\n"
+                            f"Amal: tools.py screenshot\nURL: {target_url}\n"
+                            f"Fayl: {shot.get('screenshot_path')}\n"
+                            f"Hajm: {shot.get('bytes')}b\n"
+                            f"Amal: tools.py interact_web\n"
+                            f"Konsol xatolari: {len(page.get('console_errors') or [])}\n"
+                            f"Tarmoq xatolari: {len(page.get('network_failures') or [])}\n"
                             f"Toza: {page.get('is_clean')}"
                         )
+                        if shot.get("web_preview_url"):
+                            preview_url = shot["web_preview_url"]
+                        errs = page.get("console_errors") or []
+                        fails = page.get("network_failures") or []
                         if errs:
                             doer_out_summary += "\n  " + "; ".join(str(e)[:80] for e in errs[:3])
                         if fails:

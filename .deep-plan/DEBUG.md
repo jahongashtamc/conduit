@@ -557,3 +557,15 @@ Dalil: `task_a1e5e999` 3.94s FAIL — Playwright sync xatosi, PNG yo'q; `task_4c
 Tuzatish: `tool_figma_local_spec` endi login/dashboard/landing/mobile/shop uchun ko'p-ekranli SVG, JSON, HTML va PNG yaratadi; `_figma_render_preview` Playwright'ni `ThreadPoolExecutor` ichida ishlatadi; `cli_runner` `inst_figma`/`designer` ni faqat lokal rejimda ishga tushiradi va `preview_ok` bo'lmasa PASS bermaydi; `evidence_gate` `inst_figma`/`designer` uchun ham haqiqiy PNG talab qiladi; bitta so'ralgan rang primary bo'lib qoladi (yashil `#16A34A`), ikkinchi rang faqat qo'shiladi; rollar va inner qo'llanmalar `synced:false` bilan yangilandi.
 
 Tekshiruv: `task_ede85a82` PASS 2.39s, `evidence/render.png` 123,169 B, 1600x2037, sha256 `cc3535...`; `conduit demo figma` PASS 4s (`task_095fea80`, render 109,724 B); `task_495500f4` designer PASS 47.08s, render 124,099 B, vizual ko'rikda yashil aksent va real dashboard; target testlar 44 passed; to'liq backend 54/54 modul yashil, 324.5s (batafsil: `TEST.md` 18-bo'lim).
+
+## 19. 2026-12-04 — voice WAV workspace'dan tashqarida qolishi
+
+Alomat: `conduit demo voice` PASS bo'lsa ham yaratilgan WAV faqat `voice/output/` ichida edi; agent workspace'ida fayl yo'q, foydalanuvchi natijani topa olmasdi.
+
+Ildiz sabab: `backend/tools.py::_voice_tool` natijani `voice.tools_adapter` dan qaytargancha qoldirardi. Ovoz dvigateli standart chiqish papkasi paket ichidagi `voice/output/`, agent esa `workspaces/<agent>/` da ishlaydi; natija yo'li workspace tashqarisida qolib, vazifa dalili bilan bog'lanmasdi.
+
+Dalil: tuzatishdan oldin demo PASS evidence'ida faqat audio nusxasi bor edi, workspace ildizida WAV yo'q edi. Tuzatishdan keyin `task_33e65115` PASS 61s; `workspaces/voice/voice_6be79104168c.wav` 108,588 B va `workspaces/voice/evidence/task_33e65115/audio.wav` 108,588 B; report sha256 `8c0c2751e3ce...`, 16 kHz, 3.392 s, `audio_healthy: true`.
+
+Tuzatish: `_voice_tool` natijasini `_deliver_voice_artifact` orqali o'tkazadi. `CONDUIT_TASK_ID` mavjud bo'lsa va WAV workspace tashqarisida bo'lsa, fayl `shutil.copy2` bilan workspace ildiziga nusxalanadi, qaytarilgan `wav_path` workspace'ga nisbatan bo'ladi, manba saqlanadi. Workspace ichidagi fayl o'zgartirilmaydi; vazifa konteksti yo'q CLI chaqiruviga tegmaydi.
+
+Tekshiruv: `tests/test_voice_artifact_delivery.py` — 3 passed; `conduit demo voice` PASS 61s (`task_33e65115`, workspace WAV + evidence audio, sha256 mos); voice suite 68 passed; to'liq backend 55/55 modul yashil, 350.0s; backend `:8000` va frontend `:3000` HTTP 200.

@@ -129,11 +129,19 @@ def test_anim_render_respects_requested_size(tmp_path):
 
 def test_anim_render_clamps_absurd_size(tmp_path):
     """Chegaradan tashqari o'lcham jimgina qabul qilinmasin — cheklanadi."""
-    res = tools.tool_anim_render("", 0.3, output_path=str(tmp_path / "clamp.mp4"),
+    keyframes = '[{"t":0,"x":0.2,"y":0.5,"color":"#101828"},{"t":1,"x":0.8,"y":0.5,"color":"#38bdf8"}]'
+    res = tools.tool_anim_render(keyframes, 0.3, output_path=str(tmp_path / "clamp.mp4"),
                                  width=99999, height=99999, fps=999)
     assert res["success"], res.get("error")
     assert res["width"] <= 1920 and res["height"] <= 1080
     assert res["fps"] <= 60
+
+
+def test_anim_render_rejects_empty_keyframes(tmp_path):
+    """Bo'sh keyframes jimgina nuqta-animatsiya yaratmasin."""
+    res = tools.tool_anim_render("", 0.5, output_path=str(tmp_path / "empty.gif"))
+    assert res["success"] is False
+    assert "keyframe" in res["error"].lower()
 
 
 def test_anim_render_rejects_broken_keyframes(tmp_path):

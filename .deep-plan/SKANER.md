@@ -5,14 +5,14 @@ Avtomatik faktlar `gate.py scan` dan olinadi; pastdagi xulosalar kodni o'qib yoz
 <!-- AUTO:START -->
 ## Avtomatik faktlar
 
-- Fayllar (skaner qilingan): 1008
-- Tillar (fayl soni / qator): .py 218/39472, .tsx 24/8861, .html 7/189, .ts 4/520, .js 3/82, .sh 1/72
+- Fayllar (skaner qilingan): 1105
+- Tillar (fayl soni / qator): .py 222/40311, .tsx 24/8861, .html 8/253, .ts 4/520, .js 3/82, .sh 1/72
 - Manifest va sozlama fayllari: .gitignore, README.md, backend\package.json, backend\requirements.txt, backend\tests\manual\README.md, frontend\package.json, frontend\tsconfig.json, voice\.gitignore
 - Kirish nuqtalari (taxminiy): backend\main.py
-- Eng katta fayllar: backend\tools.py (3233), backend\engine\cli_runner.py (1965), backend\main.py (1750), backend\database.py (1499), backend\app_adapter.py (1445)
-- Test fayllari: 70
+- Eng katta fayllar: backend\tools.py (3458), backend\engine\cli_runner.py (1987), backend\main.py (1750), backend\database.py (1499), backend\app_adapter.py (1477)
+- Test fayllari: 71
 - CI (.github/workflows): bor
-- Git: oxirgi commit: 32c1901 feat: avtonom video montaj, universal agent kontrakti, xavfsizlik skani; o'zgartirilgan fayllar: 56
+- Git: oxirgi commit: 5f4444c feat: dalil darvozasi, test izolyatsiyasi va tokenisiz Figma dizayni; o'zgartirilgan fayllar: 35
 - TODO/FIXME/HACK/XXX belgilari: 0
 - MAXFIY QIYMAT GUMONI: 7 ta (qiymat ko'rsatilmaydi):
   - API kalit (sk-...): backend\inspector_executor.py:82
@@ -23,8 +23,8 @@ Avtomatik faktlar `gate.py scan` dan olinadi; pastdagi xulosalar kodni o'qib yoz
   - Kodga yozilgan parol/kalit: backend\tests\test_security_scan.py:18
   - Kodga yozilgan parol/kalit: backend\tests\test_security_scan.py:121
 - Xavfli naqshlar (qo'lda tekshirish kerak):
-  - jim except (xatoni yutadi): 129 ta, masalan conduit.py:57, conduit.py:370, conduit.py:622
-  - shell=True / os.system: 10 ta, masalan .opencode\skills\webapp-testing\scripts\with_server.py:68, .opencode\skills\webapp-testing\scripts\with_server.py:71, backend\app_adapter.py:839
+  - jim except (xatoni yutadi): 129 ta, masalan conduit.py:57, conduit.py:372, conduit.py:624
+  - shell=True / os.system: 10 ta, masalan .opencode\skills\webapp-testing\scripts\with_server.py:68, .opencode\skills\webapp-testing\scripts\with_server.py:71, backend\app_adapter.py:840
   - eval/exec: 10 ta, masalan backend\live_browser.py:82, backend\live_browser.py:85, backend\live_browser_session.py:107
   - SQL satrni birlashtirish: 6 ta, masalan backend\pipeline.py:283, backend\pipeline.py:320, backend\tests\test_bosqich2.py:56
   - innerHTML / dangerouslySetInnerHTML: 2 ta, masalan frontend\src\app\layout.tsx:47, frontend\src\components\Window1Terminal.tsx:130
