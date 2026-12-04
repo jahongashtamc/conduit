@@ -31,6 +31,8 @@ Keyinroq (Faza 6 da to'liq ishga tushiriladi)
 Murakkab ko'p bosqichli topshiriqlarni bir nechta subagentga parallel taqsimlash va natijalarni sintez qilish.
 
 ## Ruxsat etilgan toollar
+- `web_search`
+- `site_build`
 - `screenshot`
 - `interact_web`
 - `run_process`

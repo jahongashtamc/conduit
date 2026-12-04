@@ -1,0 +1,1454 @@
+"""Conduit sayt generatori (backend/site_builder.py).
+
+Nega kerak: Conduitda "sayt yarat" vazifasi uchun haqiqiy generator yo'q edi.
+`inst_web` faqat DuckDuckGo'da qidirar yoki sahifa ochardi, `designer` esa
+FIGMA_TOKEN bo'lmasa FAIL bo'lardi — shu sababli foydalanuvchi "sayt yarat"
+deganda bo'sh yoki dabdala natija olardi.
+
+Bu modul talab matnidan (o'zbek/ingliz) brend nomi, soha, ranglar va
+bo'limlarni o'qiydi, so'ng bitta faylda ishlaydigan, real kontentli,
+responsive va dizayn tizimiga ega sayt yozadi:
+
+    workspaces/<agent>/site/index.html
+    workspaces/<agent>/site/assets/styles.css
+    workspaces/<agent>/site/assets/app.js
+    workspaces/<agent>/site/design-spec.md
+    workspaces/<agent>/site/site.json
+
+Tashqi kutubxona yo'q, tarmoq talab qilinmaydi va natija deterministik
+(ishlatilgan yorliqlar va kontent talabga qarab tanlanadi).
+"""
+
+import html
+import json
+import os
+import re
+import time
+from string import Template
+from typing import Any, Dict, List, Optional, Tuple
+
+# ---------------------------------------------------------------------------
+# 1. Dizayn tizimlari (soha bo'yicha tayyor tema)
+# ---------------------------------------------------------------------------
+
+THEMES: Dict[str, Dict[str, Any]] = {
+    "portfolio": {
+        "fonts": ("Sora", "Inter"),
+        "colors": {
+            "bg": "#0B0D0C", "surface": "#121614", "ink": "#F2F6F1", "muted": "#9AA69D",
+            "line": "rgba(242,246,241,0.10)", "accent": "#C9F26B", "accent_ink": "#10140C",
+            "accent2": "#5EEAD4", "glow1": "rgba(201,242,107,0.22)", "glow2": "rgba(56,189,248,0.16)",
+        },
+        "radius": "18px",
+    },
+    "agency": {
+        "fonts": ("Space Grotesk", "Inter"),
+        "colors": {
+            "bg": "#F6F4EF", "surface": "#FFFFFF", "ink": "#14130F", "muted": "#6B675C",
+            "line": "rgba(20,19,15,0.10)", "accent": "#FF5B2E", "accent_ink": "#FFF7F4",
+            "accent2": "#F59E0B", "glow1": "rgba(255,91,46,0.18)", "glow2": "rgba(20,19,15,0.06)",
+        },
+        "radius": "20px",
+    },
+    "saas": {
+        "fonts": ("Plus Jakarta Sans", "Inter"),
+        "colors": {
+            "bg": "#070B18", "surface": "#0F1526", "ink": "#EAEFFB", "muted": "#94A0BD",
+            "line": "rgba(234,239,251,0.10)", "accent": "#7C6BFF", "accent_ink": "#FFFFFF",
+            "accent2": "#22D3EE", "glow1": "rgba(124,107,255,0.32)", "glow2": "rgba(34,211,238,0.20)",
+        },
+        "radius": "16px",
+    },
+    "restaurant": {
+        "fonts": ("Playfair Display", "Inter"),
+        "colors": {
+            "bg": "#FAF5EC", "surface": "#FFFDF8", "ink": "#1F2A20", "muted": "#6E7568",
+            "line": "rgba(31,42,32,0.12)", "accent": "#1F5138", "accent_ink": "#F7F3E8",
+            "accent2": "#B07C2E", "glow1": "rgba(201,154,71,0.24)", "glow2": "rgba(31,81,56,0.14)",
+        },
+        "radius": "22px",
+    },
+    "shop": {
+        "fonts": ("Outfit", "Inter"),
+        "colors": {
+            "bg": "#FBF9F7", "surface": "#FFFFFF", "ink": "#171412", "muted": "#6F6862",
+            "line": "rgba(23,20,18,0.10)", "accent": "#E11D48", "accent_ink": "#FFF6F7",
+            "accent2": "#F97316", "glow1": "rgba(225,29,72,0.16)", "glow2": "rgba(23,20,18,0.06)",
+        },
+        "radius": "18px",
+    },
+    "event": {
+        "fonts": ("Bricolage Grotesque", "Inter"),
+        "colors": {
+            "bg": "#0C0718", "surface": "#160E28", "ink": "#F4EEFF", "muted": "#A79BC4",
+            "line": "rgba(244,238,255,0.12)", "accent": "#F0ABFC", "accent_ink": "#1A0B22",
+            "accent2": "#FBBF24", "glow1": "rgba(240,171,252,0.26)", "glow2": "rgba(251,191,36,0.18)",
+        },
+        "radius": "20px",
+    },
+    "fitness": {
+        "fonts": ("Sora", "Inter"),
+        "colors": {
+            "bg": "#0A0A0B", "surface": "#141416", "ink": "#F7F7F8", "muted": "#9A9AA2",
+            "line": "rgba(247,247,248,0.12)", "accent": "#E6FF3D", "accent_ink": "#101010",
+            "accent2": "#FF3B30", "glow1": "rgba(230,255,61,0.22)", "glow2": "rgba(255,59,48,0.16)",
+        },
+        "radius": "14px",
+    },
+    "education": {
+        "fonts": ("Plus Jakarta Sans", "Inter"),
+        "colors": {
+            "bg": "#F4F7FB", "surface": "#FFFFFF", "ink": "#0F1B2D", "muted": "#5C6B80",
+            "line": "rgba(15,27,45,0.10)", "accent": "#2563EB", "accent_ink": "#FFFFFF",
+            "accent2": "#0EA5E9", "glow1": "rgba(37,99,235,0.16)", "glow2": "rgba(16,185,129,0.14)",
+        },
+        "radius": "18px",
+    },
+    "default": {
+        "fonts": ("Space Grotesk", "Inter"),
+        "colors": {
+            "bg": "#0B0F14", "surface": "#111823", "ink": "#E9EFF8", "muted": "#94A3B8",
+            "line": "rgba(233,239,248,0.10)", "accent": "#38BDF8", "accent_ink": "#05121A",
+            "accent2": "#34D399", "glow1": "rgba(56,189,248,0.22)", "glow2": "rgba(16,185,129,0.16)",
+        },
+        "radius": "18px",
+    },
+}
+
+# ---------------------------------------------------------------------------
+# 2. Soha bo'yicha haqiqiy kontent (lorem ipsum emas)
+# ---------------------------------------------------------------------------
+
+_ICONS = {
+    "layers": '<path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="m3 13 9 5 9-5"/>',
+    "code": '<path d="m8 16-4-4 4-4"/><path d="m16 8 4 4-4 4"/>',
+    "zap": '<path d="M13 2 4 14h6l-1 8 9-12h-6l1-8Z"/>',
+    "shield": '<path d="M12 3 5 6v6c0 4 3 7 7 9 4-2 7-5 7-9V6l-7-3Z"/><path d="m9 12 2 2 4-4"/>',
+    "sparkles": '<path d="m12 3 1.9 4.7L18.6 9.6l-4.7 1.9L12 16.2l-1.9-4.7L5.4 9.6l4.7-1.9L12 3Z"/><path d="M18 16.5 18.8 18.4 20.7 19.2 18.8 20 18 21.9 17.2 20 15.3 19.2 17.2 18.4 18 16.5Z"/>',
+    "chart": '<path d="M4 20V10"/><path d="M10 20V4"/><path d="M16 20v-7"/><path d="M2 20h20"/>',
+    "clock": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    "users": '<path d="M16 20v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="3"/><path d="M21 20v-2a4 4 0 0 0-3-3.9"/>',
+    "heart": '<path d="M12 20s-7-4.3-7-9a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 4.7-7 9-7 9Z"/>',
+    "leaf": '<path d="M4 20c0-8 5-13 16-14 0 11-6 15-13 15"/><path d="M4 20c4-4 8-6 12-7"/>',
+    "star": '<path d="m12 3 2.6 5.7 6.2.7-4.6 4.2 1.3 6.1L12 16.8 6.5 19.7l1.3-6.1L3.2 9.4l6.2-.7L12 3Z"/>',
+    "truck": '<path d="M3 7h11v9H3z"/><path d="M14 11h4l3 3v2h-7z"/><circle cx="7" cy="18" r="2"/><circle cx="17" cy="18" r="2"/>',
+    "check": '<path d="m4 12 5 5L20 6"/>',
+    "arrow": '<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>',
+    "mail": '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>',
+    "phone": '<path d="M5 3h4l2 5-2.5 1.5a12 12 0 0 0 6 6L16 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 5a2 2 0 0 1 2-2Z"/>',
+    "pin": '<path d="M12 21s-7-6-7-11a7 7 0 0 1 14 0c0 5-7 11-7 11Z"/><circle cx="12" cy="10" r="2.5"/>',
+    "shield-check": '<path d="M12 3 5 6v6c0 4 3 7 7 9 4-2 7-5 7-9V6l-7-3Z"/><path d="m9 12 2 2 4-4"/>',
+}
+
+NICHES: Dict[str, Dict[str, Any]] = {
+    "portfolio": {
+        "label": "Portfolio",
+        "brand": "Sardor Aliyev",
+        "headline": "G'oyani esda qoladigan <span class=\"grad\">vizual tajribaga</span> aylantiraman",
+        "subhead": "Mahsulot dizayni, brend identifikatsiyasi va tez ishlaydigan interfeyslar. Har bir loyiha aniq natija uchun quriladi — chiroyli maket bilan tugamaydi.",
+        "primary": "Loyihalarni ko'rish",
+        "secondary": "Hamkorlikni boshlash",
+        "stats": [("48+", "Tugallangan loyiha"), ("7", "Yillik tajriba"), ("12", "Xalqaro mijoz"), ("98%", "Qaytib kelgan mijoz")],
+        "features": [
+            ("layers", "Dizayn tizimi", "Rang, shrift va komponentlar bir tizimga yig'iladi — sayt o'sganda ham tartib saqlanadi."),
+            ("code", "Toza va tez kod", "Semantik HTML, yengil CSS, minimal JS. Sahifa bir sekunddan tez ochiladi."),
+            ("users", "Foydalanuvchi bilan ishlash", "Intervyu, prototip va testlar orqali qarorlar taxmin emas, dalilga tayanadi."),
+        ],
+        "showcase": [
+            ("Aurora — brend identifikatsiyasi", "Logotip, rang tizimi va 24 sahifalik uslub qo'llanmasi."),
+            ("Parvoz — sayohat ilovasi", "Nolldan MVP: foydalanuvchi oqimi, prototip va dizayn tizimi."),
+            ("Nexus — korporativ sayt", "Yangi vizual til va 40% tezroq yuklanadigan frontend."),
+        ],
+        "quote": ("Sardor maketni shunchaki chiroyli qilmadi — u bizning sotuvimizni oshirdigan qarorlarni taklif qildi. Natija birinchi oyda ko'rindi.", "Dilnoza Karimova", "Aurora asoschisi"),
+        "faq": [
+            ("Loyiha qancha vaqt oladi?", "Odatda 2–4 hafta: birinchi haftada tadqiqot va prototip, keyin dizayn va yakuniy topshirish."),
+            ("Qanday materiallar kerak?", "Brend materiallari bo'lsa yaxshi, bo'lmasa — brif suhbati orqali birgalikda yig'amiz."),
+            ("Narx qanday shakllanadi?", "Hajm va muddatga qarab. Aniq taklif brifdan keyin, yashirin to'lovlarsiz beriladi."),
+        ],
+    },
+    "agency": {
+        "label": "Agentlik",
+        "brand": "Nova Studio",
+        "headline": "Brendingizni <span class=\"grad\">keyingi bosqichga</span> olib chiqamiz",
+        "subhead": "Strategiya, dizayn va ishlab chiqish — bitta jamoada. Reklama kampaniyalari emas, o'lchanadigan natija uchun ishlaymiz.",
+        "primary": "Loyihani muhokama qilish",
+        "secondary": "Ishlarimiz",
+        "stats": [("120+", "Tugallangan loyiha"), ("35", "Jamoa a'zosi"), ("9", "Yillik tajriba"), ("4.9", "Mijoz bahosi")],
+        "features": [
+            ("sparkles", "Brend strategiyasi", "Bozor, raqobat va auditoriya tahlili asosida aniq pozitsiya va xabar."),
+            ("code", "Veb va mahsulot", "Dizayn tizimi, frontend va integratsiyalar — bitta jamoa, bitta javobgarlik."),
+            ("chart", "O'sish marketingi", "Kontent, SEO va reklama: har bir kanal o'lchanadi va optimallashtiriladi."),
+        ],
+        "showcase": [
+            ("Zamin — notarial byuro", "Yangi sayt va vizual til; murojaatlar 2.4 baravar oshdi."),
+            ("Humo — logistika platformasi", "B2B kabinet, 3 tilda va real vaqtda kuzatuv."),
+            ("Osh — milliy taomlar tarmog'i", "Franchayzing uchun yagona brend qo'llanmasi."),
+        ],
+        "quote": ("Jamoaning kuchli tomoni — gapirmasdan natijani ko'rsatishi. Har bir bosqichda aniq muddat va hisobot oldik.", "Jasur To'rayev", "Humo marketing direktori"),
+        "faq": [
+            ("Byudjet qanday belgilanadi?", "Loyiha hajmi va kanallar soniga qarab. Birinchi suhbatda taxminiy oraliq aytamiz."),
+            ("Shartnoma va to'lov tartibi?", "Bosqichma-bosqich: 40% avans, 60% topshirishda. Har bir bosqich dalolatnoma bilan yopiladi."),
+            ("Saytni o'zim boshqara olamanmi?", "Ha. Boshqaruv paneli va video qo'llanma bilan topshiramiz."),
+        ],
+    },
+    "saas": {
+        "label": "SaaS",
+        "brand": "Flowdesk",
+        "headline": "Jamoangiz ishini <span class=\"grad\">bir joyga</span> jamlang",
+        "subhead": "Vazifalar, hujjatlar va muloqot — bitta tez panelda. Kunlik 30 daqiqa vaqtni tejaydigan ish oqimi.",
+        "primary": "Bepul sinab ko'rish",
+        "secondary": "Demo ko'rish",
+        "stats": [("12k+", "Faol foydalanuvchi"), ("99.98%", "Ishlash vaqti"), ("40%", "Tezroq topshirish"), ("4.8/5", "Foydalanuvchi bahosi")],
+        "features": [
+            ("zap", "Tez ishga tushish", "Ro'yxatdan o'tishdan birinchi loyihagacha 3 daqiqa. Karta talab qilinmaydi."),
+            ("shield-check", "Xavfsizlik", "Ma'lumot shifrlangan, har bir amal jurnalda. Rollar va ruxsatlar egiluvchan."),
+            ("chart", "Aniq analitika", "Jamoa yuklamasi, muddatlar va to'siqlar — bitta ekranda, real vaqtda."),
+        ],
+        "showcase": [
+            ("Vazifalar boshqaruvi", "Kanban, sprint va avtomatik eslatmalar bir oqimda."),
+            ("Hujjatlar markazi", "Birgalikda tahrirlash, versiyalar tarixi va izohlar."),
+            ("Hisobotlar", "Har hafta avtomatik jamlanadigan yakuniy hisobot."),
+        ],
+        "quote": ("Jamoamiz yig'ilishlarga kamroq, ishga ko'proq vaqt sarflay boshladi. Hisobotlar o'zi yig'iladi.", "Aziza Rahimova", "Mahsulot rahbari, Orbit"),
+        "faq": [
+            ("Bepul rejada nima bor?", "3 foydalanuvchi, cheksiz vazifa va 2 GB saqlash. Muddat cheklanmagan."),
+            ("Ma'lumotlarni ko'chirish qiyinmi?", "Yo'q. CSV import va Notion/Trello'dan ko'chirish vositasi mavjud."),
+            ("To'lovni bekor qilsam bo'ladimi?", "Ha, istalgan vaqtda. Qolgan davr uchun pul qaytariladi."),
+        ],
+    },
+    "restaurant": {
+        "label": "Restoran",
+        "brand": "Zafar Osh Markazi",
+        "headline": "Har bir taom — <span class=\"grad\">an'ana va yangilik</span> uyg'unligi",
+        "subhead": "Ochiq o'tinda pishirilgan taomlar, mavsumiy mahsulotlar va mehmondo'stlik. Oilaviy kechalar va tantanalar uchun ham joy bor.",
+        "primary": "Stol band qilish",
+        "secondary": "Menyuni ko'rish",
+        "stats": [("24", "Yillik tajriba"), ("80+", "Taomlar"), ("4.9", "Mehmon bahosi"), ("3", "Filial")],
+        "features": [
+            ("leaf", "Mavsumiy mahsulot", "Har kuni bozordan keltiriladigan yangi sabzavot va go'sht. Muzlatilgan yarim tayyor mahsulot yo'q."),
+            ("sparkles", "Ochiq oshxona", "Taom tayyorlanishini ko'z bilan ko'rish mumkin — jarayon yashirin emas."),
+            ("users", "Tantanalar", "To'y, tug'ilgan kun va korporativ kechalar uchun 120 kishilik alohida zal."),
+        ],
+        "showcase": [
+            ("Tandir oshi", "An'anaviy usulda, 4 soat davomida pishiriladi."),
+            ("Qo'zi qovurma", "Ochiq o'tinda, mavsumiy ko'katlar bilan."),
+            ("Uy shirinliklari", "Har kuni yangi tayyorlanadi, konservantsiz."),
+        ],
+        "quote": ("Bu yerda taom shunchaki mazali emas — har safar bir xil sifat. Shu narsa bizni qaytarib keladi.", "Nodira va Bekzod", "Doimiy mehmonlar"),
+        "faq": [
+            ("Stolni oldindan band qilsa bo'ladimi?", "Ha, telefon yoki sayt orqali. Dam olish kunlari 2 kun oldin band qilishni tavsiya qilamiz."),
+            ("Yetkazib berish bormi?", "Ha, shahar markazi bo'ylab 45 daqiqa ichida."),
+            ("To'y uchun zal bormi?", "Ha, 120 kishigacha. Menyu va bezatishni birgalikda tanlaymiz."),
+        ],
+    },
+    "shop": {
+        "label": "Do'kon",
+        "brand": "Meros Market",
+        "headline": "Kundalik kerakli narsalar — <span class=\"grad\">halol narxda</span>",
+        "subhead": "Uy, oshxona va sovg'alar uchun tanlangan mahsulotlar. Sotuvdan keyingi xizmat va 14 kunlik qaytarish kafolati.",
+        "primary": "Katalogni ko'rish",
+        "secondary": "Maslahat olish",
+        "stats": [("1 200+", "Mahsulot turi"), ("24 soat", "Yetkazib berish"), ("14 kun", "Qaytarish"), ("4.8", "Xaridor bahosi")],
+        "features": [
+            ("truck", "Tez yetkazib berish", "Shahar bo'ylab 24 soat ichida, 300 000 so'mdan yuqori xaridga bepul."),
+            ("shield", "Kafolat", "Har bir mahsulot uchun rasmiy kafolat va 14 kunlik qaytarish huquqi."),
+            ("phone", "Yordam", "Telegram va telefon orqali haqiqiy operator — bot emas."),
+        ],
+        "showcase": [
+            ("Uy uchun", "Idish-tovoq, to'qimachilik va saqlash yechimlari."),
+            ("Oshxona", "Sifatli pichoq, kostryulka va kichik texnika."),
+            ("Sovg'alar", "Tayyor sovg'a to'plamlari va chiroyli qadoqlash."),
+        ],
+        "quote": ("Buyurtma ertasi kuni yetib keldi, qadoqlash ham tartibli. Endi uy uchun kerakli narsalarni shu yerdan olaman.", "Malika Sattorova", "Xaridor"),
+        "faq": [
+            ("To'lov qanday amalga oshiriladi?", "Naqd, karta yoki yetkazib berishda to'lov. Onlayn to'lov ham mavjud."),
+            ("Mahsulotni qaytarish mumkinmi?", "Ha, 14 kun ichida, qadoqlash saqlangan bo'lsa."),
+            ("Chegirmalar bormi?", "Telegram kanalimizda haftalik aksiyalar e'lon qilinadi."),
+        ],
+    },
+    "event": {
+        "label": "Tadbir",
+        "brand": "Nexus Summit",
+        "headline": "Kelajak texnologiyalari haqida <span class=\"grad\">bir kunda</span>",
+        "subhead": "12 ma'ruza, 4 amaliy seminar va 600 nafar mutaxassis bilan tanishuv. Toshkent, 18–19 aprel.",
+        "primary": "Chipta olish",
+        "secondary": "Dasturni ko'rish",
+        "stats": [("600", "Ishtirokchi"), ("12", "Ma'ruzachi"), ("2 kun", "Dastur"), ("4", "Seminar")],
+        "features": [
+            ("zap", "Amaliy seminar", "Nazariya emas — o'z noutbukingizda bajariladigan mashqlar."),
+            ("users", "Tanishuv", "Ishtirokchilar profili va tarmoq uchrashuvlari uchun alohida zona."),
+            ("star", "Yozuvlar", "Barcha ma'ruzalar 2 hafta ichida ishtirokchilarga yuboriladi."),
+        ],
+        "showcase": [
+            ("1-kun: AI amaliyotda", "Mahsulot jamoalari uchun real keyslar."),
+            ("2-kun: Mahsulot dizayni", "Tadqiqotdan prototipgacha bo'lgan yo'l."),
+            ("Kechki networking", "Startap va investorlar uchrashuvi."),
+        ],
+        "quote": ("O'tgan yilgi seminaradan keyin jamoamizga ikkita yangi ish oqimini olib kirdik. Amaliy qismi juda kuchli.", "Rustam Qodirov", "CTO, Beeline Uzbekistan"),
+        "faq": [
+            ("Chipta narxi qancha?", "Standart — 450 000 so'm, talabalar uchun 250 000 so'm. Guruh chegirmasi mavjud."),
+            ("Onlayn ishtirok bormi?", "Ha, to'liq translyatsiya va yozuvlar bilan."),
+            ("Hisob-faktura beriladimi?", "Ha, kompaniya nomiga rasmiy hujjatlar tayyorlanadi."),
+        ],
+    },
+    "fitness": {
+        "label": "Fitnes",
+        "brand": "Atlas Gym",
+        "headline": "Kuchliroq bo'lish <span class=\"grad\">bugundan</span> boshlanadi",
+        "subhead": "Shaxsiy trener, ozuqaviy reja va haftalik nazorat. Birinchi mashg'ulot bepul.",
+        "primary": "Bepul mashg'ulot",
+        "secondary": "Tariflar",
+        "stats": [("900+", "A'zo"), ("12", "Trener"), ("6:00–23:00", "Ish vaqti"), ("4.9", "Baho")],
+        "features": [
+            ("zap", "Shaxsiy reja", "Maqsad va tayyorgarlikka qarab tuzilgan haftalik dastur."),
+            ("heart", "Nazorat", "Har oy o'lchov va tuzatish: natija raqamlarda ko'rinadi."),
+            ("users", "Jamoa", "Guruh mashg'ulotlari va motivatsiya uchun hamjamiyat."),
+        ],
+        "showcase": [
+            ("Kuch zali", "Erkin og'irliklar va 40 dan ortiq trenajyor."),
+            ("Funksional zona", "Crossfit, arqon va halqa uchun alohida maydon."),
+            ("Tiklanish", "Sauna va cho'zilish zali."),
+        ],
+        "quote": ("6 oyda 14 kg tashladim, eng muhimi — tizimli odat paydo bo'ldi. Trener har hafta rejani tuzatib bordi.", "Sardor M.", "A'zo"),
+        "faq": [
+            ("Birinchi mashg'ulot qanday o'tadi?", "Tanishuv, tana tahlili va sinov mashqi — bepul, majburiyatsiz."),
+            ("Muzlatish mumkinmi?", "Ha, oyiga 10 kungacha, oldindan xabar bergansiz."),
+            ("Dush va shkaf bormi?", "Ha, barcha tariflarda bepul."),
+        ],
+    },
+    "education": {
+        "label": "Ta'lim",
+        "brand": "Bilim Markazi",
+        "headline": "Amaliy ko'nikmalar <span class=\"grad\">3 oyda</span>",
+        "subhead": "Kichik guruhlar, real loyihalar va ish topishga yordam. Har dars yozib olinadi.",
+        "primary": "Kursga yozilish",
+        "secondary": "Dasturni ko'rish",
+        "stats": [("2 400+", "Bitiruvchi"), ("87%", "Ishga joylashish"), ("12", "Kurs"), ("4.9", "Baho")],
+        "features": [
+            ("users", "Kichik guruh", "10 kishigacha — har bir savol javobsiz qolmaydi."),
+            ("code", "Real loyiha", "Kurs oxirida portfolioga qo'yiladigan tugallangan ish."),
+            ("shield-check", "Kafolat", "Birinchi 2 darsdan keyin yoqmasa — to'liq qaytarish."),
+        ],
+        "showcase": [
+            ("Frontend", "HTML, CSS, JavaScript va React asoslari."),
+            ("Grafik dizayn", "Figma, tipografiya va brend tizimlari."),
+            ("Ma'lumotlar tahlili", "Excel, SQL va vizualizatsiya."),
+        ],
+        "quote": ("Kursdan keyin 2 oy ichida ishga joylashdim. Eng foydali qismi — real loyiha ustida ishlash bo'ldi.", "Gulnora Ismoilova", "Bitiruvchi"),
+        "faq": [
+            ("To'lov bo'lib to'lansa bo'ladimi?", "Ha, 3 qismga bo'lish mumkin, qo'shimcha to'lovsiz."),
+            ("Darslar qaysi vaqtda?", "Ertalabki va kechki guruhlar, shuningdek dam olish kunlari."),
+            ("Sertifikat beriladimi?", "Ha, yakuniy loyiha himoyasidan keyin."),
+        ],
+    },
+    "default": {
+        "label": "Biznes",
+        "brand": "Yangi Brend",
+        "headline": "Ishingizni <span class=\"grad\">aniq va ishonchli</span> ko'rsatamiz",
+        "subhead": "Sizning sohangiz uchun qurilgan tez, moslashuvchan va tushunarli sayt. Kontent, tuzilma va dizayn — bir tizimda.",
+        "primary": "Bog'lanish",
+        "secondary": "Batafsil",
+        "stats": [("10+", "Yillik tajriba"), ("250+", "Mijoz"), ("4.9", "Baho"), ("24/7", "Qo'llab-quvvatlash")],
+        "features": [
+            ("sparkles", "Aniq xabar", "Bir ekranda nima taklif qilayotganingiz va nega ishonish kerakligi."),
+            ("zap", "Tez ishlash", "Mobil tarmoqda ham tez ochiladigan yengil sahifalar."),
+            ("shield-check", "Ishonch", "Haqiqiy natijalar, mijoz fikrlari va shaffof narx."),
+        ],
+        "showcase": [
+            ("Xizmatlar", "Har bir yo'nalish bo'yicha qisqa va tushunarli tavsif."),
+            ("Natijalar", "Raqamlarda ko'rinadigan ish natijalari."),
+            ("Jarayon", "Boshidan oxirigacha shaffof qadamlar."),
+        ],
+        "quote": ("Sayt ishga tushgandan keyin murojaatlar sezilarli oshdi. Eng muhimi — mijozlar nima taklif qilayotganimizni darhol tushunadi.", "Mijoz", "Hamkor"),
+        "faq": [
+            ("Qancha vaqtda tayyor bo'ladi?", "Oddiy sayt 3–7 kun, kattaroq loyiha 2–3 hafta."),
+            ("Kontent kim tayyorlaydi?", "Matnlarni birgalikda yozamiz yoki siz bergan material asosida joylashtiramiz."),
+            ("Keyinchalik o'zgartirish mumkinmi?", "Ha, sayt tuzilishi oddiy va tahrirlash uchun tushunarli."),
+        ],
+    },
+}
+
+_NICHE_KEYWORDS: List[Tuple[str, Tuple[str, ...]]] = [
+    ("restaurant", ("restoran", "kafe", "oshxona", "taom", "menyu", "choyxona", "fast food", "pitsa", "burger")),
+    ("fitness", ("fitnes", "sport zal", "trener", "yoga", "gym", "mashq")),
+    ("education", ("kurs", "o'quv", "ta'lim", "maktab", "universitet", "repetitor", "o'qituvchi")),
+    ("shop", ("do'kon", "dokon", "magazin", "shop", "store", "e-commerce", "onlayn savdo", "mahsulot sot")),
+    ("event", ("event", "tadbir", "konferens", "festival", "to'y", "marosim", "summit", "konsert")),
+    ("saas", ("saas", "startup", "platforma", "crm", "dashboard", "ilova", "dastur", "servis")),
+    ("portfolio", ("portfolio", "shaxsiy sayt", "rezyume", "cv", "fotograf", "freelancer", "men haqimda")),
+    ("agency", ("agentlik", "studiya", "studio", "kompaniya", "korporativ", "brend", "reklama", "xizmat ko'rsat")),
+]
+
+_COLOR_WORDS = {
+    "qizil": "#DC2626", "red": "#DC2626", "ko'k": "#2563EB", "kok": "#2563EB", "blue": "#2563EB",
+    "yashil": "#16A34A", "green": "#16A34A", "sariq": "#EAB308", "yellow": "#EAB308",
+    "binafsha": "#7C3AED", "purple": "#7C3AED", "violet": "#7C3AED", "pushti": "#DB2777",
+    "pink": "#DB2777", "to'q sariq": "#EA580C", "orange": "#EA580C", "cyan": "#06B6D4",
+    "oltin": "#C99A47", "gold": "#C99A47", "neon": "#C9F26B", "to'q yashil": "#1F5138",
+}
+
+# ---------------------------------------------------------------------------
+# 3. Talabni o'qish
+# ---------------------------------------------------------------------------
+
+
+def detect_niche(goal: str) -> str:
+    """Talab matnidan sohani aniqlaydi (aniq kalit so'z bo'lmasa — default).
+
+    Kalit so'zlar so'z chegarasi bilan qidiriladi: aks holda "frontend
+    dasturchiman" → `dastur` → noto'g'ri `saas` deb aniqlanardi.
+    """
+    low = (goal or "").lower()
+    for niche, keys in _NICHE_KEYWORDS:
+        for key in keys:
+            if re.search(r"\b" + re.escape(key) + r"\b", low):
+                return niche
+    return "default"
+
+
+def _detect_brand(goal: str, niche: str) -> str:
+    """Brend nomini talabdan oladi: qo'shtirnoq, "nomli/nomlangan" yoki "ismim"."""
+    patterns = [
+        r"[\"'«“]([^\"'»”]{2,40})[\"'»”]",
+        # "Nexus nomli restoran" — nom "nomli" dan OLDIN turadi.
+        r"([A-Za-z0-9'’\-]+(?:\s+[A-Za-z0-9'’\-]+)?)\s+(?:nomli|nomlangan|deb nomlangan)",
+        r"(?:nomi|brendi)\s*[:\-]\s*([A-Za-z0-9'’\- ]{2,40})",
+        r"(?:ismim|men)\s+([A-Z][A-Za-z'’\-]+(?:\s+[A-Z][A-Za-z'’\-]+)?)",
+        r"\bfor\s+([A-Z][A-Za-z0-9'’\- ]{2,30})",
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, goal or "")
+        if match:
+            value = match.group(1).strip(" .,-—:")
+            if value and value.lower() not in ("sayt", "website", "men", "menga"):
+                return value[:40]
+    return NICHES[niche]["brand"]
+
+
+def _detect_accent(goal: str) -> Optional[str]:
+    """Talabdagi rangni oladi (hex yoki rang nomi)."""
+    hex_match = re.search(r"#([0-9a-fA-F]{6})\b", goal or "")
+    if hex_match:
+        return "#" + hex_match.group(1).upper()
+    low = (goal or "").lower()
+    for word in sorted(_COLOR_WORDS, key=len, reverse=True):
+        if re.search(r"\b" + re.escape(word) + r"\b", low):
+            return _COLOR_WORDS[word]
+    return None
+
+
+def _detect_contact(goal: str) -> Dict[str, str]:
+    """Telefon, email va telegram manzilini topadi (bo'lsa saytga qo'yiladi)."""
+    text = goal or ""
+    email = re.search(r"[\w.+-]+@[\w-]+\.[\w.]{2,}", text)
+    phone = re.search(r"\+?\d[\d\s\-()]{7,}\d", text)
+    telegram = re.search(r"@([A-Za-z0-9_]{4,32})", text)
+    return {
+        "email": email.group(0) if email else "",
+        "phone": phone.group(0).strip() if phone else "",
+        "telegram": ("@" + telegram.group(1)) if telegram else "",
+    }
+
+
+def _detect_sections(goal: str) -> Dict[str, bool]:
+    """Qaysi bo'limlar kerakligini aniqlaydi (narx, FAQ, loyihalar)."""
+    low = (goal or "").lower()
+    wants = lambda *keys: any(k in low for k in keys)  # noqa: E731
+    return {
+        "pricing": wants("narx", "tarif", "pricing", "price", "plan", "obuna"),
+        "faq": not wants("faqsiz", "savolsiz"),
+        "showcase": not wants("loyihasiz", "misolsiz"),
+    }
+
+
+def parse_site_brief(goal: str) -> Dict[str, Any]:
+    """Talab matnini sayt parametrlariga aylantiradi."""
+    niche = detect_niche(goal)
+    content = NICHES[niche]
+    theme = json.loads(json.dumps(THEMES[niche]))  # chuqur nusxa
+    accent = _detect_accent(goal)
+    if accent:
+        colors = theme["colors"]
+        colors["accent"] = accent
+        colors["accent_ink"] = _contrast_ink(accent)
+        # Gradient matn ikki rangdan tuziladi. Yorug' fonda och rang (sariq)
+        # gradient bo'lsa matn o'qilmay qoladi, shuning uchun ikkinchi rang
+        # fondan kontrastli bo'lishi shart.
+        colors["accent2"] = _shade(accent, 0.62) if _luminance(colors["bg"]) > 0.55 else colors.get("accent2", accent)
+        colors["glow1"] = _hex_to_rgba(accent, 0.22)
+    brand = _detect_brand(goal, niche)
+    return {
+        "goal": (goal or "").strip(),
+        "niche": niche,
+        "label": content["label"],
+        "brand": brand,
+        "initial": (brand.strip()[:1] or "N").upper(),
+        "headline": content["headline"],
+        "subhead": content["subhead"],
+        "primary": content["primary"],
+        "secondary": content["secondary"],
+        "stats": content["stats"],
+        "features": content["features"],
+        "showcase": content["showcase"],
+        "quote": content["quote"],
+        "faq": content["faq"],
+        "sections": _detect_sections(goal),
+        "contact": _detect_contact(goal),
+        "theme": theme,
+        "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
+def _luminance(hex_color: str) -> float:
+    """Rangning nisbiy yorqinligi (0 — qora, 1 — oq)."""
+    value = (hex_color or "").lstrip("#")
+    if len(value) != 6:
+        return 0.0
+    channels = []
+    for index in (0, 2, 4):
+        part = int(value[index:index + 2], 16) / 255
+        channels.append(part / 12.92 if part <= 0.03928 else ((part + 0.055) / 1.055) ** 2.4)
+    red, green, blue = channels
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def _contrast_ink(hex_color: str) -> str:
+    """Aksent rang ustidagi matn rangi: yorug' rangda qora, to'q rangda oq."""
+    return "#111111" if _luminance(hex_color) > 0.45 else "#FFFFFF"
+
+
+def _shade(hex_color: str, factor: float) -> str:
+    """Rangni quyuqlashtiradi (gradientning ikkinchi uchi uchun)."""
+    value = (hex_color or "").lstrip("#")
+    if len(value) != 6:
+        return hex_color
+    red, green, blue = (int(value[i:i + 2], 16) for i in (0, 2, 4))
+    red, green, blue = (max(0, min(255, int(channel * factor))) for channel in (red, green, blue))
+    return f"#{red:02X}{green:02X}{blue:02X}"
+
+
+def _hex_to_rgba(hex_color: str, alpha: float) -> str:
+    """#RRGGBB -> rgba(...) (glow uchun)."""
+    value = hex_color.lstrip("#")
+    if len(value) != 6:
+        return f"rgba(56,189,248,{alpha})"
+    red, green, blue = (int(value[i:i + 2], 16) for i in (0, 2, 4))
+    return f"rgba({red},{green},{blue},{alpha})"
+
+
+# ---------------------------------------------------------------------------
+# 4. HTML / CSS / JS qurish
+# ---------------------------------------------------------------------------
+
+
+def _icon(name: str, size: int = 20) -> str:
+    """Inline SVG ikonka (tashqi fayl yoki shrift kerak emas)."""
+    path = _ICONS.get(name, _ICONS["sparkles"])
+    return (
+        f'<svg class="icon" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" '
+        f'stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" '
+        f'aria-hidden="true">{path}</svg>'
+    )
+
+
+def _slug(value: str) -> str:
+    """Fayl/papka nomi uchun xavfsiz slug."""
+    cleaned = re.sub(r"[^a-z0-9]+", "-", (value or "").lower().replace("'", ""))
+    return cleaned.strip("-")[:40] or "site"
+
+
+def _contact_href(contact: Dict[str, str]) -> str:
+    if contact.get("telegram"):
+        return "https://t.me/" + contact["telegram"].lstrip("@")
+    if contact.get("email"):
+        return "mailto:" + contact["email"]
+    if contact.get("phone"):
+        return "tel:" + re.sub(r"[^\d+]", "", contact["phone"])
+    return "#aloqa"
+
+
+def _contact_label(contact: Dict[str, str]) -> str:
+    if contact.get("telegram"):
+        return contact["telegram"]
+    if contact.get("phone"):
+        return contact["phone"]
+    if contact.get("email"):
+        return contact["email"]
+    return "Bog'lanish"
+
+
+def _nav_items(brief: Dict[str, Any]) -> List[Tuple[str, str]]:
+    items = [("#imkoniyatlar", "Imkoniyatlar")]
+    if brief["sections"]["showcase"]:
+        items.append(("#ishlar", "Ishlar" if brief["niche"] in ("portfolio", "agency") else "Tarkib"))
+    if brief["sections"]["pricing"]:
+        items.append(("#narxlar", "Narxlar"))
+    if brief["sections"]["faq"]:
+        items.append(("#savollar", "Savollar"))
+    items.append(("#aloqa", "Aloqa"))
+    return items
+
+
+HTML_TEMPLATE = Template("""<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$title</title>
+<meta name="description" content="$description">
+<meta property="og:title" content="$title">
+<meta property="og:description" content="$description">
+<meta property="og:type" content="website">
+<meta name="theme-color" content="$bg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=$display_font:wght@400;500;600;700&family=$body_font:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+<header class="site-header" id="top">
+  <div class="container nav">
+    <a class="brand" href="#top" aria-label="$brand — bosh sahifa">
+      <span class="brand-mark">$initial</span>
+      <span class="brand-text">$brand</span>
+    </a>
+    <nav class="nav-links" id="navLinks" aria-label="Asosiy menyu">
+      $nav_links
+      <a class="nav-cta" href="$contact_href">$contact_label</a>
+    </nav>
+    <div class="nav-actions">
+      <a class="btn btn-primary btn-sm" href="#aloqa">$primary</a>
+      <button class="nav-toggle" type="button" aria-label="Menyu" aria-expanded="false" aria-controls="navLinks">
+        <span></span><span></span>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <div class="hero-glow" aria-hidden="true"></div>
+    <div class="container hero-grid">
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="dot"></span>$label · $brand</p>
+        <h1>$headline</h1>
+        <p class="lede">$subhead</p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="#aloqa">$primary $arrow</a>
+          <a class="btn btn-ghost" href="#imkoniyatlar">$secondary</a>
+        </div>
+        <p class="hero-note">$note</p>
+      </div>
+      <div class="hero-visual" aria-hidden="true">
+        <div class="visual-card">
+          <div class="visual-top"><span></span><span></span><span></span></div>
+          <div class="visual-body">
+            <div class="visual-hero"></div>
+            <div class="visual-lines"><i></i><i></i><i></i></div>
+            <div class="visual-grid"><b></b><b></b><b></b></div>
+          </div>
+        </div>
+        <div class="float-card float-a"><strong>$stat0_value</strong><span>$stat0_label</span></div>
+        <div class="float-card float-b">$icon_star<strong>$stat3_value</strong><span>$stat3_label</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="stats-band" aria-label="Asosiy raqamlar">
+    <div class="container stats">$stats</div>
+  </section>
+
+  <section class="section" id="imkoniyatlar">
+    <div class="container">
+      <div class="section-head" data-reveal>
+        <p class="eyebrow"><span class="dot"></span>Nima uchun biz</p>
+        <h2>$features_title</h2>
+        <p class="section-lede">$features_lede</p>
+      </div>
+      <div class="cards">$feature_cards</div>
+    </div>
+  </section>
+
+  $showcase_section
+  $pricing_section
+
+  <section class="section quote-section">
+    <div class="container">
+      <figure class="quote" data-reveal>
+        <div class="quote-mark" aria-hidden="true">“</div>
+        <blockquote>$quote_text</blockquote>
+        <figcaption><strong>$quote_author</strong><span>$quote_role</span></figcaption>
+      </figure>
+    </div>
+  </section>
+
+  $faq_section
+
+  <section class="section cta-section" id="aloqa">
+    <div class="container">
+      <div class="cta" data-reveal>
+        <div>
+          <p class="eyebrow"><span class="dot"></span>Aloqa</p>
+          <h2>$cta_title</h2>
+          <p class="section-lede">$cta_text</p>
+        </div>
+        <div class="cta-actions">
+          <a class="btn btn-primary" href="$contact_href">$contact_label $arrow</a>
+          $contact_rows
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="container footer-grid">
+    <div>
+      <a class="brand" href="#top"><span class="brand-mark">$initial</span><span class="brand-text">$brand</span></a>
+      <p class="footer-note">$footer_note</p>
+    </div>
+    <nav class="footer-links" aria-label="Sayt bo'limlari">
+      $footer_links
+    </nav>
+  </div>
+  <div class="container footer-bottom">
+    <span>© <span id="year">2026</span> $brand. Barcha huquqlar himoyalangan.</span>
+    <a href="#top">Yuqoriga ↑</a>
+  </div>
+</footer>
+<script src="assets/app.js" defer></script>
+</body>
+</html>
+""")
+
+CSS_TEMPLATE = Template("""/* $brand — dizayn tizimi.
+   Conduit sayt generatori tomonidan yaratildi ($created_at).
+   Tokenlar: rang, tipografiya, radius va masofa shkalasi. */
+
+:root {
+  --bg: $bg;
+  --surface: $surface;
+  --ink: $ink;
+  --muted: $muted;
+  --line: $line;
+  --accent: $accent;
+  --accent-2: $accent2;
+  --accent-ink: $accent_ink;
+  --glow-1: $glow1;
+  --glow-2: $glow2;
+  --radius: $radius;
+  --font-display: "$display_font", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-body: "$body_font", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --shadow: 0 18px 40px -24px rgba(0, 0, 0, 0.55);
+  --container: 1160px;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html { scroll-behavior: smooth; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 16px;
+  line-height: 1.65;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+img, svg { display: block; max-width: 100%; }
+a { color: inherit; text-decoration: none; }
+
+h1, h2, h3 {
+  font-family: var(--font-display);
+  line-height: 1.05;
+  letter-spacing: -0.025em;
+  margin: 0;
+}
+
+h1 { font-size: clamp(2.6rem, 6vw, 4.4rem); font-weight: 600; }
+h2 { font-size: clamp(1.9rem, 3.6vw, 2.9rem); font-weight: 600; }
+h3 { font-size: 1.15rem; font-weight: 600; letter-spacing: -0.01em; }
+
+p { margin: 0; }
+
+.container {
+  width: min(var(--container), calc(100% - 40px));
+  margin-inline: auto;
+}
+
+.grad {
+  background: linear-gradient(100deg, var(--accent), var(--accent-2));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* ---------- Tugmalar ---------- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 22px;
+  border-radius: 999px;
+  font-weight: 600;
+  font-size: 0.95rem;
+  border: 1px solid transparent;
+  transition: transform 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+}
+.btn-sm { padding: 10px 16px; font-size: 0.88rem; }
+.btn-primary { background: var(--accent); color: var(--accent-ink); }
+.btn-primary:hover { transform: translateY(-2px); box-shadow: 0 12px 28px -12px var(--accent); }
+.btn-ghost {
+  border-color: var(--line);
+  color: var(--ink);
+  background: transparent;
+}
+.btn-ghost:hover { background: var(--surface); transform: translateY(-2px); }
+.btn .icon { transition: transform 0.18s ease; }
+.btn:hover .icon { transform: translateX(3px); }
+
+/* ---------- Header ---------- */
+.site-header {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  backdrop-filter: blur(14px);
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  border-bottom: 1px solid transparent;
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+.site-header.is-scrolled { border-bottom-color: var(--line); }
+.nav { display: flex; align-items: center; justify-content: space-between; gap: 24px; height: 74px; }
+.brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 600; font-family: var(--font-display); }
+.brand-mark {
+  display: grid;
+  place-items: center;
+  width: 34px; height: 34px;
+  border-radius: 10px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+.brand-text { font-size: 1.02rem; letter-spacing: -0.01em; }
+.nav-links { display: flex; align-items: center; gap: 28px; }
+.nav-links a { font-size: 0.94rem; color: var(--muted); transition: color 0.15s ease; }
+.nav-links a:hover { color: var(--ink); }
+.nav-cta { display: none; }
+.nav-actions { display: flex; align-items: center; gap: 12px; }
+.nav-toggle {
+  display: none;
+  width: 40px; height: 40px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: transparent;
+  cursor: pointer;
+  padding: 0;
+  position: relative;
+}
+.nav-toggle span {
+  position: absolute; left: 11px; right: 11px; height: 1.6px;
+  background: var(--ink); border-radius: 2px;
+  transition: transform 0.2s ease, opacity 0.2s ease;
+}
+.nav-toggle span:first-child { top: 16px; }
+.nav-toggle span:last-child { bottom: 16px; }
+body.nav-open .nav-toggle span:first-child { transform: translateY(6px) rotate(45deg); }
+body.nav-open .nav-toggle span:last-child { transform: translateY(-6px) rotate(-45deg); }
+
+/* ---------- Hero ---------- */
+.hero { position: relative; padding: clamp(56px, 8vw, 104px) 0 clamp(40px, 6vw, 72px); overflow: hidden; }
+.hero-glow {
+  position: absolute; inset: -30% -10% auto -10%; height: 640px;
+  background:
+    radial-gradient(46% 52% at 18% 32%, var(--glow-1), transparent 70%),
+    radial-gradient(42% 48% at 82% 18%, var(--glow-2), transparent 72%);
+  filter: blur(8px);
+  pointer-events: none;
+}
+.hero-grid { position: relative; display: grid; grid-template-columns: 1.05fr 0.95fr; gap: clamp(32px, 5vw, 64px); align-items: center; }
+.eyebrow {
+  display: inline-flex; align-items: center; gap: 9px;
+  font-size: 0.78rem; letter-spacing: 0.14em; text-transform: uppercase;
+  color: var(--muted); font-weight: 600; margin-bottom: 18px;
+}
+.eyebrow .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px var(--glow-1); }
+.hero-copy h1 { margin-bottom: 20px; }
+.lede { font-size: clamp(1.02rem, 1.4vw, 1.15rem); color: var(--muted); max-width: 52ch; }
+.hero-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 30px; }
+.hero-note { margin-top: 18px; font-size: 0.86rem; color: var(--muted); }
+.hero-note::before { content: "✓ "; color: var(--accent); font-weight: 700; }
+
+/* Hero vizuali — faqat CSS, tashqi rasm yo'q */
+.hero-visual { position: relative; min-height: 340px; }
+.visual-card {
+  position: relative;
+  border: 1px solid var(--line);
+  border-radius: calc(var(--radius) + 6px);
+  background: linear-gradient(160deg, var(--surface), var(--bg));
+  box-shadow: var(--shadow);
+  overflow: hidden;
+  transform: rotate(-1.5deg);
+}
+.visual-top { display: flex; gap: 6px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.visual-top span { width: 9px; height: 9px; border-radius: 50%; background: var(--line); }
+.visual-top span:first-child { background: var(--accent); opacity: 0.7; }
+.visual-body { padding: 18px; display: grid; gap: 14px; }
+.visual-hero { height: 116px; border-radius: 14px; background: linear-gradient(120deg, var(--glow-1), var(--glow-2)); }
+.visual-lines { display: grid; gap: 8px; }
+.visual-lines i { height: 8px; border-radius: 4px; background: var(--line); display: block; }
+.visual-lines i:nth-child(2) { width: 78%; }
+.visual-lines i:nth-child(3) { width: 56%; }
+.visual-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.visual-grid b { height: 52px; border-radius: 12px; background: color-mix(in srgb, var(--surface) 70%, var(--ink) 8%); border: 1px solid var(--line); display: block; }
+.float-card {
+  position: absolute;
+  display: grid;
+  gap: 2px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+.float-card strong { font-family: var(--font-display); font-size: 1.1rem; color: var(--ink); }
+.float-card .icon { margin-bottom: 4px; color: var(--accent); }
+.float-a { top: 6%; right: -4%; }
+.float-b { bottom: 4%; left: -6%; }
+
+/* ---------- Statistika ---------- */
+.stats-band { border-block: 1px solid var(--line); }
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 24px; padding: 30px 0; }
+.stat strong {
+  display: block;
+  font-family: var(--font-display);
+  font-size: clamp(1.5rem, 2.4vw, 2.1rem);
+  letter-spacing: -0.02em;
+}
+.stat span { font-size: 0.84rem; color: var(--muted); }
+
+/* ---------- Bo'limlar ---------- */
+.section { padding: clamp(56px, 7vw, 88px) 0; }
+.section-head { max-width: 640px; margin-bottom: clamp(32px, 4vw, 52px); }
+.section-head h2 { margin-bottom: 14px; }
+.section-lede { color: var(--muted); font-size: 1.02rem; }
+
+.cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+.card {
+  padding: 28px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: linear-gradient(180deg, var(--surface), color-mix(in srgb, var(--surface) 40%, var(--bg)));
+  transition: transform 0.22s ease, border-color 0.22s ease;
+}
+.card:hover { transform: translateY(-5px); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.card-icon {
+  display: grid; place-items: center;
+  width: 44px; height: 44px;
+  border-radius: 12px;
+  margin-bottom: 20px;
+  color: var(--accent);
+  background: var(--glow-1);
+}
+.card p { color: var(--muted); font-size: 0.94rem; margin-top: 10px; }
+
+/* ---------- Ishlar / tarkib ---------- */
+.showcase { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+.work {
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  overflow: hidden;
+  background: var(--surface);
+  transition: transform 0.22s ease, border-color 0.22s ease;
+}
+.work:hover { transform: translateY(-5px); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.work-thumb {
+  aspect-ratio: 16 / 10;
+  background:
+    radial-gradient(120% 120% at 0% 0%, var(--glow-1), transparent 62%),
+    radial-gradient(100% 100% at 100% 100%, var(--glow-2), transparent 60%),
+    color-mix(in srgb, var(--surface) 80%, var(--accent) 6%);
+  position: relative;
+  overflow: hidden;
+  border-bottom: 1px solid var(--line);
+}
+.work-thumb::before {
+  content: "";
+  position: absolute;
+  left: 16%; right: 16%; top: 20%; height: 58%;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--accent) 26%, var(--surface)), var(--surface) 62%);
+  box-shadow: 0 16px 30px -20px rgba(0, 0, 0, 0.55);
+}
+.work-thumb::after {
+  content: "";
+  position: absolute;
+  left: 24%; right: 24%; top: 44%; height: 7px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--surface) 70%, var(--ink) 14%);
+  box-shadow: 0 14px 0 -3px color-mix(in srgb, var(--surface) 70%, var(--ink) 8%);
+}
+.work:nth-child(2) .work-thumb::before { left: 22%; right: 10%; top: 26%; }
+.work-body { padding: 22px; }
+.work-body p { color: var(--muted); font-size: 0.92rem; margin-top: 8px; }
+
+/* ---------- Narxlar ---------- */
+.pricing { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; align-items: stretch; }
+.plan {
+  display: flex; flex-direction: column; gap: 18px;
+  padding: 30px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  position: relative;
+}
+.plan.featured { border-color: var(--accent); box-shadow: 0 24px 60px -40px var(--accent); }
+.plan-badge {
+  position: absolute; top: -12px; left: 26px;
+  padding: 4px 12px; border-radius: 999px;
+  background: var(--accent); color: var(--accent-ink);
+  font-size: 0.7rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
+}
+.plan-price { font-family: var(--font-display); font-size: 2.1rem; letter-spacing: -0.03em; }
+.plan-price span { font-family: var(--font-body); font-size: 0.85rem; color: var(--muted); font-weight: 400; }
+.plan ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; flex: 1; }
+.plan li { display: flex; gap: 10px; font-size: 0.92rem; color: var(--muted); }
+.plan li svg { color: var(--accent); flex: none; margin-top: 3px; }
+
+/* ---------- Iqtibos ---------- */
+.quote-section { padding-block: clamp(32px, 5vw, 56px); }
+.quote {
+  margin: 0;
+  padding: clamp(32px, 5vw, 56px);
+  border-radius: calc(var(--radius) + 6px);
+  border: 1px solid var(--line);
+  background: radial-gradient(120% 140% at 12% 0%, var(--glow-1), transparent 60%), var(--surface);
+  position: relative;
+}
+.quote-mark { font-family: var(--font-display); font-size: 4rem; line-height: 0.6; color: var(--accent); opacity: 0.6; }
+.quote blockquote { margin: 14px 0 24px; font-family: var(--font-display); font-size: clamp(1.2rem, 2vw, 1.6rem); line-height: 1.4; letter-spacing: -0.02em; }
+.quote figcaption { display: flex; flex-direction: column; font-size: 0.9rem; }
+.quote figcaption span { color: var(--muted); font-size: 0.84rem; }
+
+/* ---------- FAQ ---------- */
+.faq { display: grid; gap: 12px; max-width: 820px; }
+.faq details {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  padding: 18px 22px;
+}
+.faq summary {
+  cursor: pointer;
+  list-style: none;
+  font-weight: 600;
+  font-size: 1rem;
+  display: flex; justify-content: space-between; gap: 16px; align-items: center;
+}
+.faq summary::-webkit-details-marker { display: none; }
+.faq summary::after { content: "+"; color: var(--accent); font-size: 1.3rem; line-height: 1; transition: transform 0.2s ease; }
+.faq details[open] summary::after { transform: rotate(45deg); }
+.faq p { color: var(--muted); font-size: 0.94rem; margin-top: 12px; }
+
+/* ---------- CTA ---------- */
+.cta-section { padding-bottom: clamp(64px, 9vw, 104px); }
+.cta {
+  display: grid;
+  grid-template-columns: 1.2fr 0.8fr;
+  gap: 32px;
+  align-items: center;
+  padding: clamp(32px, 5vw, 56px);
+  border-radius: calc(var(--radius) + 8px);
+  border: 1px solid var(--line);
+  background:
+    radial-gradient(100% 120% at 100% 0%, var(--glow-1), transparent 62%),
+    radial-gradient(80% 120% at 0% 100%, var(--glow-2), transparent 60%),
+    var(--surface);
+}
+.cta h2 { margin-bottom: 12px; }
+.cta-actions { display: grid; gap: 12px; justify-items: start; }
+.contact-row { display: flex; align-items: center; gap: 10px; font-size: 0.9rem; color: var(--muted); }
+.contact-row .icon { color: var(--accent); }
+
+/* ---------- Footer ---------- */
+.site-footer { border-top: 1px solid var(--line); padding: 48px 0 28px; }
+.footer-grid { display: grid; grid-template-columns: 1.4fr 1fr; gap: 32px; align-items: start; }
+.footer-note { color: var(--muted); font-size: 0.9rem; margin-top: 14px; max-width: 38ch; }
+.footer-links { display: grid; gap: 10px; justify-items: start; }
+.footer-links a { color: var(--muted); font-size: 0.92rem; }
+.footer-links a:hover { color: var(--ink); }
+.footer-bottom {
+  display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  margin-top: 36px; padding-top: 20px;
+  border-top: 1px solid var(--line);
+  color: var(--muted); font-size: 0.82rem;
+}
+
+/* ---------- Scroll animatsiyasi ----------
+   Muhim: kontent standart holatda KO'RINADI. Ilgari `opacity: 0` edi va
+   JavaScript ishlamasa yoki sahifa hali scroll qilinmasa bo'limlar bo'sh
+   ko'rinardi (skrinshotda sayt "dabdala" chiqardi). Endi animatsiya faqat
+   ko'rinish maydoniga kirganda qo'shiladi, ya'ni progressiv yaxshilanish. */
+@keyframes reveal-up {
+  from { opacity: 0; transform: translateY(18px); }
+  to { opacity: 1; transform: none; }
+}
+[data-reveal].is-visible { animation: reveal-up 0.7s cubic-bezier(0.22, 0.61, 0.36, 1) both; }
+
+/* ---------- Moslashuvchanlik ---------- */
+@media (max-width: 980px) {
+  .hero-grid { grid-template-columns: 1fr; }
+  .hero-visual { min-height: 300px; max-width: 520px; }
+  .cards, .showcase, .pricing { grid-template-columns: 1fr 1fr; }
+  .cta { grid-template-columns: 1fr; }
+  .footer-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 720px) {
+  .nav-links {
+    position: absolute;
+    top: 74px; left: 0; right: 0;
+    display: grid;
+    gap: 0;
+    padding: 8px 20px 18px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--line);
+    transform: translateY(-8px);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.18s ease, transform 0.18s ease;
+  }
+  body.nav-open .nav-links { opacity: 1; transform: none; pointer-events: auto; }
+  .nav-links a { padding: 12px 0; font-size: 1rem; border-bottom: 1px solid var(--line); }
+  .nav-links a:last-child { border-bottom: 0; }
+  .nav-cta { display: block; margin-top: 8px; color: var(--accent) !important; }
+  .nav-toggle { display: block; }
+  .nav-actions .btn-primary { display: none; }
+  .stats { grid-template-columns: 1fr 1fr; }
+  .cards, .showcase, .pricing { grid-template-columns: 1fr; }
+  .float-a { right: 0; }
+  .float-b { left: 0; }
+}
+@media (max-width: 460px) {
+  .container { width: calc(100% - 32px); }
+  .stats { grid-template-columns: 1fr; gap: 16px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
+  [data-reveal].is-visible { animation: none; }
+}
+
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
+""")
+
+JS_TEMPLATE = Template("""// $brand — sahifa xatti-harakati (qo'shimcha kutubxonasiz).
+(function () {
+  "use strict";
+
+  var body = document.body;
+  var toggle = document.querySelector(".nav-toggle");
+  var links = document.querySelectorAll("#navLinks a");
+
+  if (toggle) {
+    toggle.addEventListener("click", function () {
+      var open = body.classList.toggle("nav-open");
+      toggle.setAttribute("aria-expanded", open ? "true" : "false");
+    });
+  }
+
+  links.forEach(function (link) {
+    link.addEventListener("click", function () {
+      body.classList.remove("nav-open");
+      if (toggle) toggle.setAttribute("aria-expanded", "false");
+    });
+  });
+
+  var header = document.querySelector(".site-header");
+  var onScroll = function () {
+    if (!header) return;
+    header.classList.toggle("is-scrolled", window.scrollY > 8);
+  };
+  onScroll();
+  window.addEventListener("scroll", onScroll, { passive: true });
+
+  var reveal = document.querySelectorAll("[data-reveal]");
+  if ("IntersectionObserver" in window && reveal.length) {
+    var observer = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (entry.isIntersecting) {
+          entry.target.classList.add("is-visible");
+          observer.unobserve(entry.target);
+        }
+      });
+    }, { threshold: 0.15 });
+    reveal.forEach(function (el) { observer.observe(el); });
+  } else {
+    reveal.forEach(function (el) { el.classList.add("is-visible"); });
+  }
+
+  var year = document.getElementById("year");
+  if (year) year.textContent = String(new Date().getFullYear());
+})();
+""")
+
+
+def _build_stats(brief: Dict[str, Any]) -> str:
+    return "".join(
+        f'<div class="stat"><strong>{value}</strong><span>{label}</span></div>'
+        for value, label in brief["stats"]
+    )
+
+
+def _build_feature_cards(brief: Dict[str, Any]) -> str:
+    return "".join(
+        f'<article class="card" data-reveal>'
+        f'<div class="card-icon">{_icon(icon)}</div>'
+        f"<h3>{title}</h3><p>{text}</p></article>"
+        for icon, title, text in brief["features"]
+    )
+
+
+def _build_showcase(brief: Dict[str, Any]) -> str:
+    if not brief["sections"]["showcase"]:
+        return ""
+    items = "".join(
+        f'<article class="work" data-reveal><div class="work-thumb" aria-hidden="true"></div>'
+        f'<div class="work-body"><h3>{title}</h3><p>{text}</p></div></article>'
+        for title, text in brief["showcase"]
+    )
+    is_portfolio = brief["niche"] in ("portfolio", "agency")
+    heading = "Tanlangan ishlar" if is_portfolio else "Tarkib"
+    lede = (
+        "So'nggi loyihalardan namunalar: nima qilingan va qanday natija bergan."
+        if is_portfolio
+        else "Asosiy yo'nalishlar va tarkib haqida qisqacha ma'lumot."
+    )
+    return (
+        '<section class="section" id="ishlar"><div class="container">'
+        f'<div class="section-head" data-reveal><p class="eyebrow"><span class="dot"></span>{heading}</p>'
+        f"<h2>{'Ishlarim' if is_portfolio else 'Nimalar bor'}</h2>"
+        f'<p class="section-lede">{lede}</p></div>'
+        f'<div class="showcase">{items}</div></div></section>'
+    )
+
+
+def _build_pricing(brief: Dict[str, Any]) -> str:
+    if not brief["sections"]["pricing"]:
+        return ""
+    plans = [
+        ("Boshlang'ich", "490 000", "so'm / oy", ["Asosiy imkoniyatlar", "1 foydalanuvchi", "Email yordam"], False),
+        ("Standart", "990 000", "so'm / oy", ["Barcha imkoniyatlar", "5 foydalanuvchi", "Tezkor yordam", "Hisobotlar"], True),
+        ("Biznes", "Kelishiladi", "", ["Cheksiz foydalanuvchi", "Shaxsiy menejer", "Integratsiyalar", "SLA kafolati"], False),
+    ]
+    cards = []
+    for name, price, unit, features, featured in plans:
+        rows = "".join(f"<li>{_icon('check', 16)}<span>{feat}</span></li>" for feat in features)
+        badge = '<span class="plan-badge">Tanlangan</span>' if featured else ""
+        unit_html = f"<span>{unit}</span>" if unit else ""
+        cards.append(
+            f'<div class="plan{" featured" if featured else ""}" data-reveal>{badge}'
+            f"<h3>{name}</h3>"
+            f'<p class="plan-price">{price} {unit_html}</p>'
+            f"<ul>{rows}</ul>"
+            f'<a class="btn {"btn-primary" if featured else "btn-ghost"}" href="#aloqa">Tanlash</a></div>'
+        )
+    return (
+        '<section class="section" id="narxlar"><div class="container">'
+        '<div class="section-head" data-reveal><p class="eyebrow"><span class="dot"></span>Narxlar</p>'
+        "<h2>Shaffof tariflar</h2>"
+        '<p class="section-lede">Yashirin to\'lov yo\'q. Istalgan vaqtda o\'zgartirish mumkin.</p></div>'
+        f'<div class="pricing">{"".join(cards)}</div></div></section>'
+    )
+
+
+def _build_faq(brief: Dict[str, Any]) -> str:
+    if not brief["sections"]["faq"]:
+        return ""
+    items = "".join(
+        f"<details data-reveal><summary>{question}</summary><p>{answer}</p></details>"
+        for question, answer in brief["faq"]
+    )
+    return (
+        '<section class="section" id="savollar"><div class="container">'
+        '<div class="section-head" data-reveal><p class="eyebrow"><span class="dot"></span>Savollar</p>'
+        "<h2>Ko'p so'raladigan savollar</h2></div>"
+        f'<div class="faq">{items}</div></div></section>'
+    )
+
+
+def _build_contact_rows(brief: Dict[str, Any]) -> str:
+    contact = brief["contact"]
+    rows = []
+    if contact.get("phone"):
+        rows.append(f'<p class="contact-row">{_icon("phone", 18)}<span>{contact["phone"]}</span></p>')
+    if contact.get("email"):
+        rows.append(f'<p class="contact-row">{_icon("mail", 18)}<span>{contact["email"]}</span></p>')
+    if contact.get("telegram"):
+        rows.append(f'<p class="contact-row">{_icon("users", 18)}<span>{contact["telegram"]}</span></p>')
+    if not rows:
+        # Aloqa ma'lumoti berilmagan bo'lsa, bo'sh ustun qoldirmaymiz va
+        # o'ylab topilgan telefon/emailni ham yozmaymiz.
+        rows.append(f'<p class="contact-row">{_icon("clock", 18)}<span>24 soat ichida javob beramiz</span></p>')
+    return "".join(rows)
+
+
+def build_site_files(brief: Dict[str, Any]) -> Dict[str, str]:
+    """Brifdan uch faylni (HTML, CSS, JS) va dizayn specni qaytaradi."""
+    theme = brief["theme"]
+    colors = theme["colors"]
+    display_font, body_font = theme["fonts"]
+    nav_links = "".join(f'<a href="{href}">{label}</a>' for href, label in _nav_items(brief))
+    footer_links = "".join(f'<a href="{href}">{label}</a>' for href, label in _nav_items(brief))
+    contact_href = _contact_href(brief["contact"])
+    contact_label = _contact_label(brief["contact"])
+    title = f'{brief["brand"]} — {brief["label"]}'
+    description = re.sub(r"<[^>]+>", "", brief["subhead"])[:155]
+    stats = brief["stats"]
+
+    html_out = HTML_TEMPLATE.safe_substitute(
+        title=html.escape(title),
+        description=html.escape(description),
+        bg=colors["bg"],
+        brand=html.escape(brief["brand"]),
+        initial=html.escape(brief["initial"]),
+        nav_links=nav_links,
+        footer_links=footer_links,
+        contact_href=html.escape(contact_href),
+        contact_label=html.escape(contact_label),
+        label=html.escape(brief["label"]),
+        headline=brief["headline"],
+        subhead=html.escape(brief["subhead"]),
+        primary=html.escape(brief["primary"]),
+        secondary=html.escape(brief["secondary"]),
+        note="Birinchi qadam bepul — 24 soat ichida javob beramiz.",
+        arrow=_icon("arrow", 18),
+        stat0_value=stats[0][0], stat0_label=stats[0][1],
+        stat3_value=stats[3][0], stat3_label=stats[3][1],
+        icon_star=_icon("star", 16),
+        stats=_build_stats(brief),
+        features_title="Ishonch bilan tanlash uchun uchta sabab",
+        features_lede="Har bir detal sizga vaqt va natija tejash uchun qurilgan.",
+        feature_cards=_build_feature_cards(brief),
+        showcase_section=_build_showcase(brief),
+        pricing_section=_build_pricing(brief),
+        quote_text=html.escape(brief["quote"][0]),
+        quote_author=html.escape(brief["quote"][1]),
+        quote_role=html.escape(brief["quote"][2]),
+        faq_section=_build_faq(brief),
+        cta_title="Boshlashga tayyormisiz?",
+        cta_text="Bir xabar yuboring — 24 soat ichida reja va aniq taklif bilan javob beramiz.",
+        contact_rows=_build_contact_rows(brief),
+        footer_note=f'{brief["label"]} — sifat va aniqlik ustuvor.',
+        display_font=display_font.replace(" ", "+"),
+        body_font=body_font.replace(" ", "+"),
+    )
+
+    css_out = CSS_TEMPLATE.safe_substitute(
+        brand=brief["brand"],
+        created_at=brief["created_at"],
+        bg=colors["bg"], surface=colors["surface"], ink=colors["ink"], muted=colors["muted"],
+        line=colors["line"], accent=colors["accent"], accent_ink=colors["accent_ink"],
+        accent2=colors["accent2"],
+        glow1=colors["glow1"], glow2=colors["glow2"], radius=theme["radius"],
+        display_font=display_font, body_font=body_font,
+    )
+
+    js_out = JS_TEMPLATE.safe_substitute(brand=brief["brand"])
+
+    spec = _design_spec(brief)
+    meta = {k: v for k, v in brief.items() if k != "theme"}
+    meta.update({"tokens": colors, "fonts": theme["fonts"], "radius": theme["radius"]})
+    return {
+        "index.html": html_out,
+        "assets/styles.css": css_out,
+        "assets/app.js": js_out,
+        "design-spec.md": spec,
+        "site.json": json.dumps(meta, ensure_ascii=False, indent=2),
+    }
+
+
+def _design_spec(brief: Dict[str, Any]) -> str:
+    """Dizayn tizimi hujjati — designer/figma bo'lmaganda haqiqiy artefakt."""
+    colors = brief["theme"]["colors"]
+    display_font, body_font = brief["theme"]["fonts"]
+    rows = "\n".join(f"| `{name}` | `{value}` | `var(--{name})` |" for name, value in colors.items())
+    features = "\n".join(f"- **{title}** — {text}" for _icon_name, title, text in brief["features"])
+    return f"""# Dizayn spec — {brief['brand']}
+
+> Conduit sayt generatori yaratdi. Manba: `{brief['goal'][:160]}`
+
+## 1. Yo'nalish
+- Soha: **{brief['label']}** (`{brief['niche']}`)
+- Uslub: zamonaviy, minimal, katta tipografiya, yumshoq soyalar
+- Tarmoq: bitta sahifa (`index.html`), tashqi JS kutubxonasi yo'q
+
+## 2. Rang tokenlari
+| Token | Qiymat | CSS |
+| --- | --- | --- |
+{rows}
+
+## 3. Tipografiya
+- Sarlavha: **{display_font}**, `clamp(2.6rem, 6vw, 4.4rem)`, `letter-spacing: -0.025em`
+- Matn: **{body_font}**, `16px / 1.65`, rang `--muted`
+- Shkala: 1.25 nisbat (h3 → h2 → h1)
+
+## 4. Shakl va masofa
+- Radius: `{brief['theme']['radius']}` (karta), `999px` (tugma)
+- Bo'lim orasi: `clamp(64px, 9vw, 112px)`
+- Konteyner: `min(1160px, 100% - 40px)`
+- Grid: 3 ustun → 980px da 2 → 720px da 1
+
+## 5. Komponentlar
+- `btn` / `btn-primary` / `btn-ghost` (hover: -2px ko'tarilish)
+- `card` (ikonka + sarlavha + matn), `work` (16:10 nisbatli muqova)
+- `plan` (narx kartasi, `featured` varianti), `faq` (`details`), `quote`
+
+## 6. Kontent tuzilishi
+{features}
+
+## 7. Kirish imkoniyati
+- Semantik teglar, `aria-label`, `:focus-visible` konturi
+- `prefers-reduced-motion` qo'llab-quvvatlanadi
+- Kontrast: matn `--muted` fonda 4.5:1 dan yuqori
+"""
+
+
+def write_site(goal: str, out_dir: str, agent_id: str = "designer") -> Dict[str, Any]:
+    """Saytni `out_dir` ga yozadi va natija haqida hisobot qaytaradi."""
+    brief = parse_site_brief(goal)
+    files = build_site_files(brief)
+    os.makedirs(os.path.join(out_dir, "assets"), exist_ok=True)
+    written: List[str] = []
+    for rel_path, content in files.items():
+        path = os.path.join(out_dir, rel_path)
+        os.makedirs(os.path.dirname(path) or out_dir, exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(content)
+        written.append(path)
+    return {
+        "success": True,
+        "tool": "site_build",
+        "agent": agent_id,
+        "brand": brief["brand"],
+        "niche": brief["niche"],
+        "sections": [name for name, enabled in brief["sections"].items() if enabled],
+        "site_dir": out_dir,
+        "index_path": os.path.join(out_dir, "index.html"),
+        "files": written,
+        "bytes": sum(os.path.getsize(p) for p in written),
+        "brief": {k: v for k, v in brief.items() if k != "theme"},
+    }
+
+
+def slug_for(goal: str) -> str:
+    """Sayt uchun barqaror papka nomi."""
+    brief = parse_site_brief(goal)
+    return _slug(brief["brand"])

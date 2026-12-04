@@ -42,7 +42,8 @@ PLUGIN_SRC = os.path.join(os.path.dirname(PLUGIN_LIB), "src")
 TOOL_SPECS = (
     ("screenshot", ("screenshot",), "url [output_path]", "Veb-sahifa skrinshotini oladi (Conduit dashboardi taqiqlangan)."),
     ("interact_web", ("interact_web",), "url", "Sahifa konsoli/tarmog'ini tekshiradi."),
-    ("web_search", ("web_search", "search"), "query", "Vebdan qidiruv natijalarini oladi."),
+    ("web_search", ("web_search", "search"), "query", "Vebdan sarlavha, havola va qisqa matn bilan qidiruv natijalarini oladi."),
+    ("site_build", ("site_build", "build_site", "website"), "goal [out_dir]", "Talab bo'yicha to'liq HTML/CSS/JS sayt yaratadi va skrinshot oladi."),
     ("run_process", ("run_process",), "command", "Tizim jarayonini ishga tushiradi."),
     ("get_logs", ("get_logs",), "[target]", "Jarayon loglarini qaytaradi."),
     ("check_goal", ("check_goal",), "goal evidence_json", "Maqad dalil asosida tekshiradi (eski dalil rad etiladi)."),
@@ -3154,10 +3155,99 @@ def tool_slack_api(action: str = "post", channel: str = "", text: str = "Conduit
         return {"success": False, "tool": "slack_api", "error": str(exc)[:200], "configured": True}
 
 
-def tool_web_search(query: str, limit: int = 5) -> dict:
-    """DuckDuckGo orqali veb qidiruv (API kalitisiz, HTML parse).
+_SEARCH_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+)
 
-    scout uchun: aniq URL ochish o'rniga haqiqiy qidiruv natijalarini qaytaradi.
+
+def _clean_text(raw: str) -> str:
+    """HTML fragmentdan teglarni olib tashlab, bo'sh joyni normallashtiradi."""
+    import html as _html
+
+    text = re.sub(r"<[^>]+>", " ", raw or "")
+    return re.sub(r"\s+", " ", _html.unescape(text)).strip()
+
+
+def _unwrap_ddg_url(url: str) -> str:
+    """DuckDuckGo redirect (`/l/?uddg=...`) havolasini asl manzilga aylantiradi."""
+    from urllib.parse import unquote
+
+    match = re.search(r"uddg=([^&]+)", url or "")
+    if match:
+        return unquote(match.group(1))
+    if url.startswith("//"):
+        return "https:" + url
+    return url
+
+
+def _parse_ddg_html(html_text: str, limit: int) -> list:
+    """DuckDuckGo HTML natijalari: sarlavha + havola + snippet."""
+    results = []
+    anchors = list(re.finditer(
+        r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>', html_text, re.S
+    ))
+    for index, match in enumerate(anchors[:limit]):
+        url = _unwrap_ddg_url(match.group(1))
+        title = _clean_text(match.group(2))
+        end = anchors[index + 1].start() if index + 1 < len(anchors) else len(html_text)
+        block = html_text[match.end():end]
+        snippet_match = re.search(r'class="result__snippet"[^>]*>(.*?)</a>', block, re.S)
+        snippet = _clean_text(snippet_match.group(1)) if snippet_match else ""
+        if title and url.startswith("http"):
+            results.append({"title": title[:140], "url": url[:400], "snippet": snippet[:280]})
+    return results
+
+
+def _parse_ddg_lite(html_text: str, limit: int) -> list:
+    """lite.duckduckgo.com jadval ko'rinishidagi natijalar."""
+    results = []
+    rows = re.findall(
+        r"<a[^>]+class=['\"]result-link['\"][^>]+href=['\"]([^'\"]+)['\"][^>]*>(.*?)</a>"
+        r".*?(?:class=['\"]result-snippet['\"][^>]*>(.*?)</td>)?",
+        html_text, re.S,
+    )
+    for url, title, snippet in rows[:limit]:
+        title = _clean_text(title)
+        if title and url.startswith("http"):
+            results.append({
+                "title": title[:140],
+                "url": _unwrap_ddg_url(url)[:400],
+                "snippet": _clean_text(snippet)[:280],
+            })
+    return results
+
+
+def _parse_bing(html_text: str, limit: int) -> list:
+    """Bing HTML natijalari (DDG javob bermasa ishlatiladigan zaxira)."""
+    results = []
+    for block in re.findall(r'<li class="b_algo".*?</li>', html_text, re.S):
+        link = re.search(r'<h2[^>]*>\s*<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>', block, re.S)
+        if not link:
+            continue
+        url = _unwrap_ddg_url(link.group(1))
+        snippet = ""
+        para = re.search(r"<p[^>]*>(.*?)</p>", block, re.S)
+        if para:
+            snippet = _clean_text(para.group(1))
+        if url.startswith("http"):
+            results.append({
+                "title": _clean_text(link.group(2))[:140],
+                "url": url[:400],
+                "snippet": snippet[:280],
+            })
+        if len(results) >= limit:
+            break
+    return results
+
+
+def tool_web_search(query: str, limit: int = 5) -> dict:
+    """Veb qidiruv: DuckDuckGo (html → lite) va zaxira Bing.
+
+    Natija endi faqat havola emas — `snippet` ham qaytadi, chunki agent
+    sahifani ochmasdan ham javobni shu yerdan olishi mumkin. Birinchi manba
+    javob bermasa keyingisiga o'tiladi, shuning uchun qidiruv "ishlamayapti"
+    holati kamayadi.
     """
     if not (query or "").strip():
         return {"success": False, "tool": "web_search", "error": "So'rov bo'sh"}
@@ -3166,44 +3256,93 @@ def tool_web_search(query: str, limit: int = 5) -> dict:
     except ImportError:
         return {"success": False, "tool": "web_search", "error": "httpx o'rnatilmagan"}
 
+    want = max(1, min(10, int(limit or 5)))
+    attempts = (
+        ("https://html.duckduckgo.com/html/", _parse_ddg_html),
+        ("https://lite.duckduckgo.com/lite/", _parse_ddg_lite),
+        ("https://www.bing.com/search", _parse_bing),
+    )
+    errors = []
+    for endpoint, parser in attempts:
+        try:
+            resp = httpx.get(
+                endpoint,
+                params={"q": query},
+                headers={"User-Agent": _SEARCH_UA, "Accept-Language": "uz,en;q=0.8,ru;q=0.6"},
+                timeout=20.0,
+                follow_redirects=True,
+            )
+            results = parser(resp.text, want)
+        except Exception as exc:  # noqa: BLE001 - har bir manba mustaqil sinaladi
+            errors.append(f"{endpoint.split('/')[2]}: {type(exc).__name__}")
+            continue
+        if results:
+            return {
+                "success": True,
+                "tool": "web_search",
+                "query": query[:120],
+                "source": endpoint.split("/")[2],
+                "count": len(results),
+                "results": results,
+            }
+        errors.append(f"{endpoint.split('/')[2]}: natija yo'q")
+
+    return {
+        "success": False,
+        "tool": "web_search",
+        "error": "Qidiruv manbalari natija bermadi: " + "; ".join(errors)[:220],
+        "query": query[:120],
+    }
+
+def tool_build_site(goal: str, out_dir: str = None, agent_id: str = None) -> dict:
+    """Talab matnidan to'liq sayt yaratadi: HTML + CSS + JS + dizayn spec.
+
+    Avval "sayt yarat" vazifasi uchun generator yo'q edi — agent Google'ni
+    ochib skrinshot olardi, natijada foydalanuvchi dabdala ish olardi. Endi
+    sayt haqiqiy fayl sifatida yoziladi, ilova ichida ko'rish uchun nusxasi
+    `static/sites/<slug>/` ga qo'yiladi va birinchi ekrani skrinshot qilinadi.
+    """
+    goal = (goal or "").strip()
+    if not goal:
+        return {"success": False, "tool": "site_build", "error": "Sayt talabi bo'sh"}
+
     try:
-        resp = httpx.get(
-            "https://html.duckduckgo.com/html/",
-            params={"q": query},
-            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Conduit/1.0"},
-            timeout=20.0,
-            follow_redirects=True,
-        )
-        html = resp.text
-    except Exception as exc:
-        return {"success": False, "tool": "web_search", "error": str(exc)[:200]}
+        import site_builder
+    except ImportError as exc:
+        return {"success": False, "tool": "site_build", "error": f"site_builder yuklanmadi: {exc}"}
 
-    # HTML'dan natijalarni ajratib olamiz (ddg html layout).
-    import re
-    results = []
-    for m in re.finditer(
-        r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>', html, re.S
-    ):
-        url = m.group(1)
-        # DDG redirect URL'larini tozalash.
-        uddg = re.search(r"uddg=([^&]+)", url)
-        if uddg:
-            from urllib.parse import unquote
-            url = unquote(uddg.group(1))
-        title = re.sub(r"<[^>]+>", "", m.group(2)).strip()
-        if title and url.startswith("http"):
-            results.append({"title": title[:120], "url": url[:300]})
-        if len(results) >= max(1, min(10, limit)):
-            break
+    agent = (agent_id or os.environ.get("CONDUIT_AGENT") or "designer").strip().lower()
+    slug = site_builder.slug_for(goal)
+    site_dir = os.path.abspath(out_dir) if out_dir else os.path.join(_agent_out_dir(agent), "sites", slug)
 
-    if not results:
-        return {
-            "success": False,
-            "tool": "web_search",
-            "error": "Natija topilmadi yoki HTML formati o'zgargan",
-            "query": query[:120],
-        }
-    return {"success": True, "tool": "web_search", "query": query[:120], "results": results}
+    try:
+        result = site_builder.write_site(goal, site_dir, agent)
+    except Exception as exc:  # noqa: BLE001 - xato agentga aniq qaytariladi
+        LOGGER.error("Sayt generatsiyasi muvaffaqiyatsiz: %s: %s", type(exc).__name__, exc)
+        return {"success": False, "tool": "site_build", "error": str(exc)[:300]}
+
+    # Ilova ichida ochish uchun nusxa (file:// o'rniga http orqali ko'riladi).
+    static_root = os.path.dirname(get_static_screenshots_dir())
+    published_dir = os.path.join(static_root, "sites", slug)
+    try:
+        shutil.copytree(site_dir, published_dir, dirs_exist_ok=True)
+        result["published_url"] = f"/static/sites/{slug}/index.html"
+        result["published_dir"] = published_dir
+    except Exception as exc:  # noqa: BLE001 - nusxa muvaffaqiyatsizligi saytni bekor qilmaydi
+        LOGGER.warning("Sayt nusxasi static/sites ga yozilmadi: %s: %s", type(exc).__name__, exc)
+        result["publish_warning"] = str(exc)[:200]
+
+    preview_png = os.path.join(get_static_screenshots_dir(), "site_preview.png")
+    file_url = "file:///" + os.path.abspath(result["index_path"]).replace("\\", "/")
+    shot = tool_screenshot(file_url, preview_png)
+    if shot.get("success") and os.path.isfile(preview_png):
+        result["screenshot_path"] = preview_png
+        result["web_preview_url"] = "/static/screenshots/site_preview.png"
+        result["preview_url"] = file_url
+    else:
+        result["screenshot_path"] = ""
+        result["preview_warning"] = (shot.get("error") or "skrinshot olinmadi")[:200]
+    return result
 
 
 def main():
@@ -3255,6 +3394,11 @@ def main():
         query = " ".join(args) if args else "conduit ai studio"
         limit = 5
         result = tool_web_search(query, limit)
+    elif cmd in ["site_build", "build_site", "website"]:
+        # Sayt talabi bir necha so'zdan iborat bo'ladi, shuning uchun qolgan
+        # argumentlar birlashtiriladi. Ixtiyoriy ikkinchi argument — papka.
+        goal = " ".join(args) if args else ""
+        result = tool_build_site(goal)
     elif cmd == "run_process":
         command = " ".join(args) if args else "echo ok"
         result = tool_run_process(command)
@@ -3449,7 +3593,7 @@ def main():
     else:
         result = {
             "success": False,
-            "error": f"Noma'lum tool: '{cmd}'. Ruxsat etilgan toollar: screenshot, interact_web, run_process, get_logs, check_goal, blender_headless_exec, runScript, figma_sync, gen_image, video_render, anim_render, notion_api, slack_api"
+            "error": f"Noma'lum tool: '{cmd}'. Ruxsat etilgan toollar: screenshot, interact_web, web_search, site_build, run_process, get_logs, check_goal, blender_headless_exec, runScript, figma_sync, gen_image, video_render, anim_render, notion_api, slack_api"
         }
 
     print(json.dumps(result, indent=2))

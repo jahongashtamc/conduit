@@ -52,3 +52,14 @@ backend/{}
 ci_venv/
 memory/errors.md
 tools/candidates.json
+
+# Video/montaj artefaktlari (repo ichiga tushmasin)
+*.mp4
+*.mov
+espik_frames/
+epic_frames/
+temp_frames_all/
+*.log.prev
+overlay.png
+preview_shorts.jpg
+test_vertical_*.jpg

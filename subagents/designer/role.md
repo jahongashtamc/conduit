@@ -20,7 +20,13 @@ Natija: ko'p ekranli SVG, JSON spec, HTML taqdimot va PNG preview.
   login, do'kon.
 - Har bir asosiy ekran uchun desktop va mobil variant yaratiladi.
 
+Sayt/dizayn vazifasi berilganda avval `site_build` ishlatiladi: u talabdan dizayn
+tizimi (rang, shrift, radius), haqiqiy kontent va tayyor HTML/CSS/JS saytni
+yaratadi hamda ko'rinadigan skrinshot beradi. Figma esa faqat FIGMA_TOKEN
+bo'lganda qo'shimcha manba sifatida ishlatiladi.
+
 ## Ruxsat etilgan toollar
+- `site_build`
 - `figma_sync`
 - `runScript`
 - `check_goal`

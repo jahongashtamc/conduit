@@ -24,6 +24,43 @@ import time
 import urllib.error
 import urllib.request
 
+def _sanitize_python_env() -> None:
+    """Tashqi PYTHONPATH/PYTHONHOME'ni olib tashlaymiz.
+
+    Conduit'ni ishga tushiruvchi muhit (WorkBuddy hosti) o'z PYTHONPATH'ini
+    meros qilib beradi — odatda tizim Python 3.12 site-packages. U venv
+    papkasidan OLDIN turadi, shuning uchun 3.13 venv 3.12 uchun qurilgan
+    pydantic_core'ni yuklashga urinadi va backend butunlay yiqiladi:
+    "No module named 'pydantic_core._pydantic_core'".
+    """
+    for name in (
+        "PYTHONHOME",
+        "PYTHONSTARTUP",
+        "PYTHONUSERBASE",
+        "PYTHONEXECUTABLE",
+    ):
+        os.environ.pop(name, None)
+
+    # PYTHONPATH interpreter ishga tushganda sys.path'ga allaqachon ko'chirilgan:
+    # env'dan o'chirishning o'zi yetmaydi, shuning uchun sys.path'dan ham olib
+    # tashlaymiz — aks holda doctor (shu jarayonda import qiladi) numpy kabi
+    # paketlarni 3.12 nusxasidan olib, "o'rnatilmagan" deb xato beradi.
+    raw = os.environ.pop("PYTHONPATH", "")
+    leaked = {
+        os.path.normcase(os.path.abspath(part))
+        for part in raw.split(os.pathsep)
+        if part.strip()
+    }
+    if leaked:
+        sys.path[:] = [
+            entry
+            for entry in sys.path
+            if not (entry and os.path.normcase(os.path.abspath(entry)) in leaked)
+        ]
+
+
+_sanitize_python_env()
+
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 BACKEND_DIR = os.path.join(ROOT_DIR, "backend")
 FRONTEND_DIR = os.path.join(ROOT_DIR, "frontend")
@@ -76,20 +113,102 @@ def wait_for(url: str, label: str, timeout: float) -> bool:
     return False
 
 
+VENV_PYTHON = (
+    r"C:\Users\user\WorkBuddy AI\2026-11-23-14-51-42\conduit"
+    r"\.venv\Scripts\python.exe"
+)
+
+
 def python_executable() -> str:
-    """Prefers the project venv, else the interpreter running this script."""
-    for candidate in (
-        os.path.join(ROOT_DIR, ".venv", "Scripts", "python.exe"),
-        os.path.join(ROOT_DIR, "venv", "Scripts", "python.exe"),
-    ):
-        if os.path.exists(candidate):
-            return candidate
+    """Always use the project venv — never the broken system Python."""
+    if os.path.isfile(VENV_PYTHON):
+        return VENV_PYTHON
+    candidate = os.path.join(ROOT_DIR, ".venv", "Scripts", "python.exe")
+    if os.path.isfile(candidate):
+        return candidate
     return sys.executable
+
+
+def find_npx() -> str:
+    """Find npx by absolute path — Explorer-launched app has a minimal PATH."""
+    candidates = [
+        os.path.join(
+            os.environ.get("USERPROFILE", ""),
+            r".workbuddy-ai\binaries\node\versions\22.22.2-6\npx.cmd",
+        ),
+        os.path.join(
+            os.environ.get("LOCALAPPDATA", ""),
+            r"Author Software\nvm\installs\v22.23.3\npx.cmd",
+        ),
+        r"C:\Program Files\nodejs\npx.cmd",
+    ]
+    for path in candidates:
+        if path and os.path.isfile(path):
+            return path
+    import shutil
+
+    return shutil.which("npx") or "npx"
+
+
+def frontend_env() -> dict:
+    """PATH bilan: npx.cmd ichida `node` ham topilishi shart."""
+    env = os.environ.copy()
+    extra = [
+        os.path.join(os.environ.get("USERPROFILE", ""),
+                     r".workbuddy-ai\binaries\node\versions\22.22.2-6"),
+        os.path.join(os.environ.get("LOCALAPPDATA", ""),
+                     r"Author Software\nvm\installs\v22.23.3"),
+        r"C:\Program Files\nodejs",
+    ]
+    env["PATH"] = os.pathsep.join([p for p in extra if os.path.isdir(p)] +
+                                  [env.get("PATH", "")])
+    return env
+
+
+_instance_mutex = None
+
+
+def acquire_single_instance() -> bool:
+    """Ikki marta bosilsa ikkinchi launcher ochilmasin (duplikat jarayon bo'lmasin)."""
+    global _instance_mutex
+    if not IS_WINDOWS:
+        return True
+    try:
+        import win32api
+        import win32event
+        import winerror
+    except ImportError:
+        return True
+    _instance_mutex = win32event.CreateMutex(
+        None, False, "ConduitStudioSingleInstance"
+    )
+    if win32api.GetLastError() == winerror.ERROR_ALREADY_EXISTS:
+        return False
+    return True
+
+
+def rotate_logs() -> None:
+    """Har ishga tushirishda eski loglarni .prev ga surib, toza log boshlaymiz."""
+    for name in ("backend.log", "frontend.log"):
+        path = os.path.join(ROOT_DIR, name)
+        if os.path.isfile(path):
+            try:
+                os.replace(path, path + ".prev")
+            except OSError:
+                pass
 
 
 # --------------------------------------------------------------------------- #
 # services
 # --------------------------------------------------------------------------- #
+def backend_env() -> dict:
+    """Backend uchun toza env: venv paketlarini soya qiluvchi PYTHON* yo'q."""
+    env = os.environ.copy()
+    for name in ("PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONUSERBASE"):
+        env.pop(name, None)
+    return env
+
+
 def start_backend() -> bool:
     if port_in_use(BACKEND_PORT):
         log(f"Backend allaqachon ishlayapti (port {BACKEND_PORT}).")
@@ -113,6 +232,7 @@ def start_backend() -> bool:
         stdout=handle,
         stderr=subprocess.STDOUT,
         creationflags=NO_WINDOW,
+        env=backend_env(),
     )
     return wait_for(BACKEND_HEALTH, "Backend", timeout=60)
 
@@ -126,23 +246,27 @@ def start_frontend(dev: bool) -> bool:
     log_path = os.path.join(ROOT_DIR, "frontend.log")
     handle = open(log_path, "ab")
 
+    npx = find_npx()
+    env = frontend_env()
     if dev:
-        cmd = ["npx", "next", "dev", "-p", str(FRONTEND_PORT)]
+        cmd = [npx, "next", "dev", "-p", str(FRONTEND_PORT)]
     else:
         # A production build starts in ~1s instead of ~20s. Build it on demand.
         if not os.path.isdir(os.path.join(FRONTEND_DIR, ".next")):
             log("Production build topilmadi, `next build` bajarilmoqda...")
             subprocess.run(
-                ["npx", "next", "build"],
+                [npx, "next", "build"],
                 cwd=FRONTEND_DIR,
                 stdout=handle,
                 stderr=subprocess.STDOUT,
                 shell=IS_WINDOWS,
+                env=env,
             )
-        cmd = ["npx", "next", "start", "-p", str(FRONTEND_PORT)]
+        cmd = [npx, "next", "start", "-p", str(FRONTEND_PORT)]
 
     subprocess.Popen(
-        cmd, cwd=FRONTEND_DIR, stdout=handle, stderr=subprocess.STDOUT, shell=IS_WINDOWS
+        cmd, cwd=FRONTEND_DIR, stdout=handle, stderr=subprocess.STDOUT,
+        shell=IS_WINDOWS, env=env,
     )
     return wait_for(FRONTEND_URL, "Frontend", timeout=120)
 
@@ -270,6 +394,11 @@ def main() -> int:
         "--no-window", action="store_true", help="Faqat servislarni ishga tushirish"
     )
     args = parser.parse_args()
+
+    if not acquire_single_instance():
+        log("Conduit Studio allaqachon ishlamoqda — ikkinchi oyna ochilmadi.")
+        return 0
+    rotate_logs()
 
     print("=" * 62)
     print("   CONDUIT AI STUDIO — DESKTOP APPLICATION")

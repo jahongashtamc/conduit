@@ -4,6 +4,7 @@
 Internetda qidiruv o'tkazish, veb-sahifalarni ochish, tahlil qilish, ma'lumot to'plash va skrinshotlar olish.
 
 ## Ruxsat etilgan toollar
+- `web_search`
 - `screenshot`
 - `interact_web`
 - `run_process`
@@ -12,5 +13,5 @@ Internetda qidiruv o'tkazish, veb-sahifalarni ochish, tahlil qilish, ma'lumot to
 
 ## Ishlash tartibi
 1. Planner: Berilgan topshiriq (URL yoki qidiruv so'rovi) bo'yicha brauzer qadamlarini rejalashtiradi.
-2. Doer: Brauzerni ishga tushiradi, sahifani yuklaydi, kerakli harakatlarni bajaradi va skrinshot oladi.
+2. Doer: `web_search` bilan haqiqiy natijalarni (sarlavha, havola, qisqa matn) oladi; keyin kerak bo'lsa sahifani ochadi va skrinshot qiladi.
 3. Checker: Skrinshot va sahifa holatini tekshirib, maqsad bajarilganini dalillaydi (PASS / FAIL).

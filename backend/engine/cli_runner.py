@@ -483,7 +483,7 @@ def _evidence_artifacts(evidence: str, screenshot_path: str = "") -> list:
     artifacts = [screenshot_path] if screenshot_path else []
     artifacts.extend(re.findall(
         r"(?:[A-Za-z]:[\\/]|/|https?://|[\w.-]+[\\/])[\w./\\:%-]+\."
-        r"(?:png|jpe?g|gif|webp|mp4|webm|mov|blend|obj|fbx|glb|gltf|fig|md|json|txt|pdf)\b",
+        r"(?:png|jpe?g|gif|webp|mp4|webm|mov|blend|obj|fbx|glb|gltf|fig|md|json|txt|pdf|html?|css|js)\b",
         evidence or "",
         re.IGNORECASE,
     ))
@@ -522,12 +522,61 @@ def _artifact_is_real(path: str) -> bool:
     return False
 
 
+# Sayt yaratish vazifasini aniqlash. "Saytni och/tekshir" kabi vazifalar bu
+# yerga tushmasligi kerak — ular skrinshot oladi, sayt qurmaydi.
+_WEBSITE_NOUNS = (
+    "sayt", "veb-sayt", "veb sayt", "website", "web site", "web-sayt",
+    "landing", "portfolio", "veb-sahifa",
+)
+_WEBSITE_BUILD_WORDS = (
+    "yarat", "qur", "tuz", "yas", "kerak", "create", "build", "generate",
+    "make", "design", "dizayn", "tayyorla", "boshla",
+)
+_WEBSITE_INSPECT_WORDS = (
+    "skrinshot", "screenshot", "tekshir", "tahlil", "analiz", "audit",
+    "qanday ishlaydi", "qanday qilingan", "qidir", "search", "top ", "ochib",
+)
+
+
+def is_website_goal(goal: str) -> bool:
+    """Vazifa haqiqatan yangi sayt yaratishni so'rayaptimi?"""
+    low = (goal or "").lower()
+    if not any(noun in low for noun in _WEBSITE_NOUNS):
+        return False
+    wants_build = any(
+        re.search(r"\b" + re.escape(word), low) for word in _WEBSITE_BUILD_WORDS
+    )
+    if not wants_build:
+        return False
+    # Faqat tekshirish/tahlil so'ralgan bo'lsa, sayt qurilmaydi.
+    only_inspect = any(word in low for word in _WEBSITE_INSPECT_WORDS) and not re.search(
+        r"\b(yarat|qur|tuz|yas|create|build|generate)", low
+    )
+    return not only_inspect
+
+
+def is_search_goal(goal: str) -> bool:
+    """Vazifa internetdan ma'lumot qidirishni so'rayaptimi (aniq URL yo'q)?"""
+    low = (goal or "").lower()
+    if re.search(r"https?://", low):
+        return False
+    return any(word in low for word in ("qidir", "search", "topib ber", "izla", "google"))
+
+
 def validate_evidence_against_goal(goal: str, subagent: str, evidence: str, screenshot_path: str = "") -> Tuple[bool, str]:
     """Checker dalilning vazifa talablariga mosligini qat'iy tekshiradi."""
     g_lower = goal.lower()
     e_lower = evidence.lower()
     artifacts = [a for a in _evidence_artifacts(evidence, screenshot_path) if _artifact_is_real(a)]
     has_artifact = bool(artifacts)
+
+    # 0. Sayt yaratish: haqiqiy HTML artefakt talab qilinadi. Ilgari bunday
+    # vazifa Figma qoidasiga tushib, FIGMA_TOKEN yo'qligi sabab FAIL bo'lardi.
+    if is_website_goal(goal):
+        html_artifacts = [a for a in artifacts if a.lower().endswith((".html", ".htm"))]
+        if not has_artifact or not html_artifacts:
+            return False, "Dalil rad etildi: sayt vazifasi uchun index.html fayli topilmadi — sayt haqiqatan yaratilmagan."
+        return True, "Sayt artefakti tasdiqlandi (HTML fayl va skrinshot mavjud)."
 
     # 1. Figma / Dizayn / Spec vazifalari
     if any(k in g_lower for k in ["figma", "dizayn", "design", "spec", "maket"]):
@@ -1387,7 +1436,31 @@ async def run_agent_loop(
         inst_doer_ok: Optional[bool] = None
         doer_failure = ""
 
-        if subagent == "sculptor" or (not subagent.startswith("inst_") and any(k in task_goal.lower() for k in ["blender", "3d", "model", "sculpt", "render", "mesh"])):
+        if is_website_goal(task_goal):
+            # Haqiqiy sayt generatori: talab bo'yicha HTML/CSS/JS yoziladi,
+            # ilova ichida ko'rish uchun nusxa static/sites/ ga tushadi va
+            # birinchi ekran skrinshot qilinadi (Google skrinshoti emas).
+            database.add_log(task_id, subagent, "INFO", "Doer sayt generatori bilan haqiqiy sayt yaratmoqda...")
+            site_res = tools.tool_build_site(task_goal)
+            screenshot_path = site_res.get("screenshot_path", "")
+            preview_url = site_res.get("web_preview_url", "") or site_res.get("published_url", "")
+            target_url = site_res.get("published_url") or site_res.get("index_path") or "site://index.html"
+            dur_doer = round(time.time() - t_doer_start, 2)
+            if site_res.get("success"):
+                files = site_res.get("files") or []
+                doer_out_summary = (
+                    f"Amal: tools.py site_build\n"
+                    f"Brend: {site_res.get('brand')} ({site_res.get('niche')})\n"
+                    f"Fayllar: {', '.join(os.path.basename(f) for f in files)}\n"
+                    f"index.html: {site_res.get('index_path')}\n"
+                    f"Hajm: {site_res.get('bytes')}b\n"
+                    f"Ko'rish: {site_res.get('published_url', '')}\nVaqt: {dur_doer}s"
+                )
+                await notify("doer", "PASS", out=doer_out_summary, screenshot_url=preview_url, dur=dur_doer)
+            else:
+                doer_out_summary = f"site_build xato: {site_res.get('error')}\nVaqt: {dur_doer}s"
+                await notify("doer", "FAIL", out=doer_out_summary, dur=dur_doer)
+        elif subagent == "sculptor" or (not subagent.startswith("inst_") and any(k in task_goal.lower() for k in ["blender", "3d", "model", "sculpt", "render", "mesh"])):
             from app_adapter import build_scene_script_from_goal, parse_visual_spec
             visual_spec = parse_visual_spec(task_goal)
             model_title = "nexus_3d_scene"
@@ -1635,8 +1708,15 @@ async def run_agent_loop(
                     sr = tools.tool_web_search(task_goal, 5)
                     inst_ok = bool(sr.get("success"))
                     if inst_ok:
-                        lines = "\n".join(f"- {r['title'][:70]}: {r['url'][:90]}" for r in sr["results"])
-                        doer_out_summary = f"Amal: tools.py web_search '{task_goal[:60]}'\nNatijalar:\n{lines}"
+                        lines = "\n".join(
+                            f"- {r['title'][:70]}: {r['url'][:90]}"
+                            + (f"\n  {r.get('snippet', '')[:120]}" if r.get("snippet") else "")
+                            for r in sr["results"]
+                        )
+                        doer_out_summary = (
+                            f"Amal: tools.py web_search '{task_goal[:60]}'\n"
+                            f"Manba: {sr.get('source', 'veb')}\nNatijalar:\n{lines}"
+                        )
                     else:
                         doer_out_summary = f"web_search xato: {sr.get('error')}"
             elif inst == "inst_figma":
@@ -1688,8 +1768,19 @@ async def run_agent_loop(
             figma_res = tools.tool_figma_sync(requirement=task_goal, mode="local", agent_id="designer")
             from app_adapter import STATIC_SCREENSHOTS
             preview_png = os.path.join(STATIC_SCREENSHOTS, "designer_preview.png")
-            designer_ok = bool(figma_res.get("success")) and bool(figma_res.get("preview_ok"))
-            if designer_ok:
+            design_res: Dict[str, Any] = {}
+            if not figma_res.get("success"):
+                # FIGMA_TOKEN bo'lmasa dizayn vazifasi baribir bajariladi:
+                # talabdan dizayn tizimi va ko'rinadigan maket yaratiladi.
+                # Ilgari bu holat har doim FAIL bo'lardi.
+                database.add_log(
+                    task_id, subagent, "INFO",
+                    f"Figma mavjud emas ({figma_res.get('status') or 'xato'}) — sayt generatori bilan dizayn maketi yaratilmoqda...",
+                )
+                design_res = tools.tool_build_site(task_goal, agent_id=subagent)
+            designer_ok = bool(figma_res.get("success")) or bool(design_res.get("success"))
+            if designer_ok and not design_res:
+                # Haqiqiy API natijasining qisqa vizual xulosasi (soxta Figma skrinshoti emas).
                 try:
                     src_preview = figma_res.get("preview_path") or ""
                     if not src_preview or not os.path.isfile(src_preview):
@@ -1712,6 +1803,21 @@ async def run_agent_loop(
                     f"SVG: {len(figma_res.get('svg_paths') or [])} ta\n"
                     f"Holat: synced: false (Figma cloud'ga yuborilmagan)\n"
                     f"Vaqt: {dur_doer}s"
+                )
+            elif design_res.get("success"):
+                screenshot_path = design_res.get("screenshot_path", "")
+                preview_url = design_res.get("web_preview_url", "")
+                target_url = design_res.get("published_url") or design_res.get("index_path", "")
+                spec_path = next(
+                    (f for f in design_res.get("files") or [] if f.endswith("design-spec.md")), ""
+                )
+                doer_out_summary = (
+                    f"Amal: tools.py site_build (dizayn tizimi + maket)\n"
+                    f"Brend: {design_res.get('brand')} | Bo'limlar: {', '.join(design_res.get('sections') or [])}\n"
+                    f"index.html: {design_res.get('index_path')}\n"
+                    f"Dizayn spec: {spec_path}\n"
+                    f"Skrinshot: {screenshot_path}\n"
+                    f"Manba: {target_url}\nVaqt: {dur_doer}s"
                 )
             else:
                 doer_out_summary = f"Figma olinmadi: {figma_res.get('error') or figma_res.get('status')} (Vaqt: {dur_doer}s)"
@@ -1800,6 +1906,36 @@ async def run_agent_loop(
                     f"Vazifa: {task_goal[:120]}\nVaqt: {dur_doer}s"
                 )
             await notify("doer", "PASS" if configured else "FAIL", out=doer_out_summary, dur=dur_doer)
+        elif is_search_goal(task_goal):
+            # Haqiqiy veb qidiruv: Google sahifasini skrinshot qilish o'rniga
+            # sarlavha, havola va qisqa matn olinadi, so'ng birinchi natija
+            # ochiladi (ko'rinadigan dalil uchun).
+            database.add_log(task_id, subagent, "INFO", f"Doer web_search bilan qidirmoqda: {task_goal[:70]}")
+            sr = tools.tool_web_search(task_goal, 6)
+            dur_doer = round(time.time() - t_doer_start, 2)
+            if sr.get("success"):
+                results = sr.get("results") or []
+                lines = "\n".join(
+                    f"- {r.get('title', '')[:80]} | {r.get('url', '')[:110]}"
+                    + (f"\n  {r['snippet'][:140]}" if r.get("snippet") else "")
+                    for r in results[:5]
+                )
+                doer_out_summary = (
+                    f"Amal: tools.py web_search '{task_goal[:60]}'\n"
+                    f"Manba: {sr.get('source', 'veb')} | Natijalar: {len(results)}\n{lines}\nVaqt: {dur_doer}s"
+                )
+                first_url = results[0].get("url", "") if results else ""
+                if first_url:
+                    target_url = first_url
+                    shot = tools.tool_screenshot(first_url)
+                    screenshot_path = shot.get("screenshot_path", "")
+                    preview_url = shot.get("web_preview_url", "")
+                    if not shot.get("success"):
+                        doer_out_summary += f"\nSkrinshot xato: {shot.get('error', '')[:120]}"
+                await notify("doer", "PASS", out=doer_out_summary, screenshot_url=preview_url, dur=dur_doer)
+            else:
+                doer_out_summary = f"web_search xato: {sr.get('error')}\nVaqt: {dur_doer}s"
+                await notify("doer", "FAIL", out=doer_out_summary, dur=dur_doer)
         else:
             target_url = None
             for w in task_goal.split():
@@ -1842,7 +1978,10 @@ async def run_agent_loop(
 
         # Not every subagent produces a screenshot: inspector/sentinel/notion/slack
         # work on the system itself. Only visual agents need an image artefact.
-        needs_screenshot = subagent not in ("inspector", "sentinel", "notion", "slack") and not subagent.startswith("inst_")
+        needs_screenshot = (
+            subagent not in ("inspector", "sentinel", "notion", "slack")
+            and not subagent.startswith("inst_")
+        ) or is_website_goal(task_goal)
 
         # Qoida 1: Engine xatosi yoki 429 tekshiruvi
         if plan_res.get("returncode", 0) != 0 or plan_res.get("is_blocked"):

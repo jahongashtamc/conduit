@@ -103,13 +103,17 @@ def wait_for(url: str, name: str, timeout: float = 90.0) -> bool:
 
 def python_executable() -> str:
     if getattr(sys, "frozen", False):
-        # exe ichidan tizim Python'ini topamiz (venv yoki PATH).
-        for cand in (
-            os.path.join(ROOT_DIR, ".venv", "Scripts", "python.exe"),
-            os.path.join(os.environ.get("LOCALAPPDATA", ""), r"Programs\Python\Python312\python.exe"),
-        ):
-            if os.path.exists(cand):
+        # EXE dist/<nom>/ ichida turadi. .venv ni EXE yo'lidan yuqoriga
+        # qarab izlaymiz — ROOT_DIR noto'g'ri aniqlansa ham ishlaydi.
+        start = os.path.dirname(os.path.abspath(sys.executable))
+        for _ in range(6):
+            cand = os.path.join(start, ".venv", "Scripts", "python.exe")
+            if os.path.isfile(cand):
                 return cand
+            parent = os.path.dirname(start)
+            if parent == start:
+                break
+            start = parent
         return "python"
     return sys.executable
 
