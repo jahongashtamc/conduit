@@ -388,6 +388,33 @@ def test_inspector_nested_capture_is_found_and_copied(tmp_path):
     assert (ws / "evidence" / "task_inspector_01" / "report.md").is_file()
 
 
+def test_super_agent_alias_requires_real_report(tmp_path):
+    """Kernel `super_agent` nomli workspace beradi; gate uni `superagent`
+    deb bilishi shart, aks holda hisobotsiz bo'sh PASS o'tib ketadi."""
+    ws = tmp_path / "super_agent"
+    ws.mkdir()
+    evidence_gate.mark_task_start("task_super_01", str(ws))
+    empty = evidence_gate.finalize_task(
+        "task_super_01", "PASS", {"evidence": "2 bosqich bajarildi"},
+        "Salom dunyo MVP", str(ws),
+    )
+    assert empty["status"] == "NEEDS_INSPECTION", empty
+    report = ws / "mission_report_task_super_01.md"
+    report.write_text(
+        "# Missiya hisoboti\n\n## Bosqichlar\n\n"
+        "1. Scout — veb tahlil, haqiqiy skrinshot olindi.\n"
+        "2. Inspector — sifat auditi o'tdi, dalil tasdiqlandi.\n",
+        encoding="utf-8",
+    )
+    ok = evidence_gate.finalize_task(
+        "task_super_01", "PASS",
+        {"report": str(report), "evidence": "2 bosqich bajarildi"},
+        "Salom dunyo MVP", str(ws),
+    )
+    assert ok["status"] == "PASS", ok
+    assert (ws / "evidence" / "task_super_01" / "report.md").is_file()
+
+
 def test_audit_summary_classifies_without_rewriting():
     """Audit faqat hisobot beradi: tekshirilgan, eski hodisa va noma'lum yozuvlar."""
     import importlib.util

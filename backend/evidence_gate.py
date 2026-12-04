@@ -435,6 +435,10 @@ def finalize_task(task_id: str, claim: str, evidence: Any, goal: str, workspace:
         return chosen
 
     agent_name = os.path.basename(os.path.normpath(ws))
+    # Kernel `super_agent`, agent katalogi esa `superagent` nomini ishlatadi.
+    # Alias bo'lmasa superagent uchun artefakt talabi umuman qo'llanmasdan
+    # bo'sh PASS o'tib ketardi.
+    agent_name = {"super_agent": "superagent"}.get(agent_name, agent_name)
     # Scout har doim ko'rinadigan natija (skrinshot) qoldirishi shart. Aks
     # holda matn-only "PASS" haqiqiy brauzer ishini isbotlamaydi. Skill testi
     # esa brauzer ochmaydi, shuning uchun bu talabdan ozod.

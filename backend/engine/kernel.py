@@ -381,10 +381,48 @@ class ConduitKernel:
 
         total_duration = round(time.time() - start_time, 2)
         if mission_status == "PASS":
+            super_ws = workspace_manager.get_workspace_path("super_agent")
+            os.makedirs(super_ws, exist_ok=True)
+            # Yakuniy hisobot — haqiqiy bosqich natijalaridan yig'iladi. Gate
+            # aynan shu faylni "mazmunli hisobot" sifatida talab qiladi; ilgari
+            # faqat matnli xulosa yuborilib, bo'sh PASS o'tib ketardi.
+            stage_rows = database.get_swarm_stages(mission_id)
+            report_path = os.path.join(super_ws, f"mission_report_{mission_id}.md")
+            lines = [
+                f"# SuperAgent missiya hisoboti: {goal}",
+                "",
+                f"- Missiya ID: `{mission_id}`",
+                f"- Bosqichlar: {len(stage_rows)}",
+                f"- Umumiy vaqt: {total_duration}s",
+                f"- Holat: PASS",
+                "",
+                "## Bosqichlar",
+                "",
+            ]
+            for row in stage_rows:
+                lines.append(
+                    f"### {row.get('stage_index')}. {row.get('stage_title')} "
+                    f"(`{row.get('target_agent')}`)"
+                )
+                lines.append("")
+                lines.append(f"- Holat: {row.get('status')}")
+                artifact = str(row.get("output_artifact") or "").strip()
+                if artifact:
+                    lines.append(f"- Artefakt: `{artifact}`")
+                evidence_text = str(row.get("evidence") or "").strip()
+                if evidence_text:
+                    lines.append(f"- Dalil: {evidence_text}")
+                lines.append("")
+            with open(report_path, "w", encoding="utf-8") as handle:
+                handle.write("\n".join(lines).rstrip() + "\n")
             gate = evidence_gate.finalize_task(
                 mission_id, "PASS",
-                {"evidence": current_artifact or f"{len(stages_db)} bosqich bajarildi", "captured_at": time.time()},
-                goal, workspace_manager.get_workspace_path("super_agent"),
+                {
+                    "report": report_path,
+                    "evidence": current_artifact or f"{len(stage_rows)} bosqich bajarildi",
+                    "captured_at": time.time(),
+                },
+                goal, super_ws,
             )
             mission_status = gate["status"]
             summary_evidence = gate["evidence"]
